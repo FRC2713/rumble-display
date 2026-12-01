@@ -16,13 +16,13 @@ Handles loading and parsing CSV files containing match data.
 
 The CSV file should contain the following columns (no header):
 ```
-Match Number, Time, R1, R2, B1, B2, G1, G2
+Match Number, Time, R1, R2, G1, G2, B1, B2
 ```
 
 Example:
 ```
-1,,64989,73089,59434,73273,67063,56882
-2,,31951,65060,57294,73074,60366,70767
+1,,64989,73089,67063,56882,59434,73273
+2,,31951,65060,60366,70767,57294,73074
 ```
 
 Note: Time column is optional and can be left empty.
@@ -70,3 +70,19 @@ const teams = await TeamLoader.loadDefaultTeams()
 const displayName = TeamLoader.getTeamDisplay('64989', teams) // Returns "Robocats"
 const unknownTeam = TeamLoader.getTeamDisplay('99999', teams) // Returns "#99999" if not found
 ```
+
+## NexusLoader
+
+Reads event data from the Firebase Realtime Database behind fll.nexus via its public REST API
+(`https://nexus-fll-prod-default-rtdb.firebaseio.com/regions/{region}/events/{event}/...json`).
+Only called on button presses.
+
+- `loadEvent(key)` - 3 GETs: `teams`, `games/sessions`, `games/config` → team map, schedule, match cycle time
+- `loadRankings(key)` - 2 GETs: `teams` (scores), `settings/leaderboard` → rankings in Nexus leaderboard order
+- `parseEventPath(input)` - accepts `/region/<region>/event/<event>`, a full fll.nexus URL, or `<region>/<event>`
+
+## SyncService
+
+Scoring Table → Display Matches sync over [ntfy.sh](https://ntfy.sh) (free, no account).
+The Scoring Table POSTs a small JSON state message when its state changes; displays subscribe over SSE
+(`since=latest` replays the most recent message on connect). Topic: `fll-rumble-display-<region>-<event>`.

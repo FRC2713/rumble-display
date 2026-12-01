@@ -1,4 +1,4 @@
-import { useState, useEffect, useRef, useCallback } from 'react'
+import { useState, useEffect, useRef, useCallback, useMemo } from 'react'
 import './App.css'
 import {
   AnimationScheduler,
@@ -8,13 +8,55 @@ import {
   type ConfettiParticle
 } from './animations'
 import type { Match } from './types/Match'
-import { CsvLoader } from './services/CsvLoader'
 import { TeamLoader } from './services/TeamLoader'
-import { RankingsLoader } from './services/RankingsLoader'
 import { EliminationMatchGenerator } from './services/EliminationMatchGenerator'
-import { TableEditor } from './components/TableEditor'
-import { TeamEditor } from './components/TeamEditor'
 import { RankingsTable, type TeamRanking } from './components/RankingsTable'
+import { HowToDialog } from './components/HowToDialog'
+import {
+  NexusLoader,
+  parseEventPath,
+  nexusPageUrl,
+  computeSessionTimes,
+  sessionsToMatches,
+  matchTimes,
+  type EventKey,
+  type NexusSession
+} from './services/NexusLoader'
+import { topicFor, publishState, subscribeState, type SyncState, type CompactMatch } from './services/SyncService'
+
+type UserType = 'schedule' | 'ranking' | 'scoring'
+
+const storage = {
+  get: (k: string): string | null => { try { return localStorage.getItem(k) } catch { return null } },
+  set: (k: string, v: string) => { try { localStorage.setItem(k, v) } catch { /* storage unavailable */ } }
+}
+
+const toCompact = (m: Match): CompactMatch => ({
+  t: [m.r1, m.r2, m.g1, m.g2, m.b1, m.b2],
+  rk: m.r1Rank !== undefined ? [m.r1Rank, m.r2Rank, m.g1Rank, m.g2Rank, m.b1Rank, m.b2Rank] : undefined
+})
+
+const fromCompact = (c: CompactMatch, number: number): Match => ({
+  number,
+  r1: c.t[0] || '', r2: c.t[1] || '', g1: c.t[2] || '', g2: c.t[3] || '', b1: c.t[4] || '', b2: c.t[5] || '',
+  ...(c.rk ? { r1Rank: c.rk[0], r2Rank: c.rk[1], g1Rank: c.rk[2], g2Rank: c.rk[3], b1Rank: c.rk[4], b2Rank: c.rk[5] } : {})
+})
+
+const minutesOfDay = (d: Date) => d.getHours() * 60 + d.getMinutes() + d.getSeconds() / 60
+
+/** Parse "9:00 AM", "9:00am", or "13:10" into minutes after midnight. */
+const parseTimeOfDay = (s?: string): number | undefined => {
+  const m = s?.trim().match(/^(\d{1,2}):(\d{2})\s*([AaPp][Mm])?$/)
+  if (!m) return undefined
+  let h = parseInt(m[1]) % (m[3] ? 12 : 24)
+  if (m[3]?.toLowerCase() === 'pm') h += 12
+  return h * 60 + parseInt(m[2])
+}
+
+const formatAgo = (ms: number) => {
+  const s = Math.max(0, Math.round(ms / 1000))
+  return s < 60 ? `${s}s ago` : s < 3600 ? `${Math.floor(s / 60)}m ago` : `${Math.floor(s / 3600)}h ago`
+}
 
 function App() {
   const [matches, setMatches] = useState<Match[]>([])
@@ -35,10 +77,7 @@ function App() {
   const [pulseEnabled, setPulseEnabled] = useState<boolean>(true)
   const [isLoading, setIsLoading] = useState<boolean>(false)
   const [loadError, setLoadError] = useState<string | null>(null)
-  const [showTableEditor, setShowTableEditor] = useState<boolean>(false)
-  const [showTeamEditor, setShowTeamEditor] = useState<boolean>(false)
   const [teamNames, setTeamNames] = useState<Map<string, string>>(new Map())
-  const [defaultMatches, setDefaultMatches] = useState<Match[]>([])
   const [useTeamNames, setUseTeamNames] = useState<boolean>(true)
   const [isEliminationMode, setIsEliminationMode] = useState<boolean>(false)
   const [eliminationPhase, setEliminationPhase] = useState<'setup' | 'matches' | 'finals'>('setup')
@@ -60,54 +99,118 @@ function App() {
   const [hiddenTables, setHiddenTables] = useState<Set<string>>(new Set())
   const [preservedMatches, setPreservedMatches] = useState<Match[]>([])
   const [preservedIndex, setPreservedIndex] = useState<number>(0)
-  const [isTipVisible, setIsTipVisible] = useState<boolean>(true)
   const [showAdvancedOptions, setShowAdvancedOptions] = useState<boolean>(false)
 
+  // ======= Nexus / User Type / Sync state =======
+  const [eventPathInput, setEventPathInput] = useState<string>(() => storage.get('eventPath') || '/region/massachusetts/event/melrose')
+  const [userType, setUserType] = useState<UserType>(() => (storage.get('userType') as UserType) || 'schedule')
+  const [eventKey, setEventKey] = useState<EventKey | null>(null)
+  const [nexusSessions, setNexusSessions] = useState<NexusSession[]>([])
+  const [nexusCycleMs, setNexusCycleMs] = useState<number | null>(null)
+  const [manualCycleMin, setManualCycleMin] = useState<number>(() => parseFloat(storage.get('manualCycleMin') || '') || 10)
+  const [nexusStatus, setNexusStatus] = useState<{ state: 'idle' | 'loading' | 'ok' | 'error'; at?: number; message?: string }>({ state: 'idle' })
+  const [showRankingPopup, setShowRankingPopup] = useState<boolean>(false)
+  const [showHowTo, setShowHowTo] = useState<boolean>(false)
+  const [showScoringWarning, setShowScoringWarning] = useState<boolean>(false)
+  const [sessionStarted, setSessionStarted] = useState<boolean>(false)
+  const [syncConnected, setSyncConnected] = useState<boolean>(false)
+  const [lastRemoteAt, setLastRemoteAt] = useState<number | null>(null)
+  const [lastPublishAt, setLastPublishAt] = useState<number | null>(null)
+  const [publishError, setPublishError] = useState<string | null>(null)
+  const [now, setNow] = useState<number>(() => Date.now())
+  const qualsRef = useRef<Match[]>([])
+  const lastRemoteKeyRef = useRef<string | null>(null)
+
+  const isDisplay = userType === 'schedule'
+  const isScoring = userType === 'scoring'
+  const syncTopic = eventKey ? topicFor(eventKey.region, eventKey.event) : null
+  const effectiveCycleMs = nexusCycleMs ?? manualCycleMin * 60000
+
+  // Display Matches sync health: green = update from the Scoring Table in the last 15 min,
+  // yellow = connected but nothing recent ("Waiting for Scoring Table"), red = not connected.
+  // In yellow/red the display follows the schedule's posted times instead.
+  const SYNC_STALE_MS = 15 * 60 * 1000
+  const syncFresh = lastRemoteAt !== null && now - lastRemoteAt < SYNC_STALE_MS
+  const displaySyncState: 'good' | 'warn' | 'bad' = !syncConnected ? 'bad' : syncFresh ? 'good' : 'warn'
+
   // ======= Data Loading =======
-  // Load default team names and matches on mount
-  useEffect(() => {
-    const loadDefaults = async () => {
-      const teams = await TeamLoader.loadDefaultTeams()
-      setTeamNames(teams)
-
-      const matches = await CsvLoader.loadDefaultMatches()
-      setDefaultMatches(matches)
+  // Pull the team list + robot-game schedule from Nexus (only on the Start button press)
+  const handleStartEvent = async (scoringConfirmed = false) => {
+    const key = parseEventPath(eventPathInput)
+    if (!key) {
+      setLoadError('Enter an event path like /region/massachusetts/event/melrose')
+      return
     }
-    loadDefaults()
-  }, [])
-
-  const handleTableEditorSave = (newMatches: Match[]) => {
-    setMatches(newMatches)
-    setCurrentIndex(0)
-    setShowTableEditor(false)
-  }
-
-  const handleTableEditorCancel = () => {
-    setShowTableEditor(false)
-  }
-
-  const handleLoadDefaultMatches = async () => {
-    setIsLoading(true)
+    // Only one scoring table is expected: confirm before starting as one
+    if (userType === 'scoring' && !scoringConfirmed) {
+      setShowScoringWarning(true)
+      return
+    }
+    storage.set('eventPath', eventPathInput)
+    storage.set('userType', userType)
     setLoadError(null)
+    setEventKey(key)
+
+    if (userType === 'ranking') {
+      setShowRankingPopup(true)
+      return
+    }
+
+    setIsLoading(true)
+    setNexusStatus({ state: 'loading' })
     try {
-      const defaultMatches = await CsvLoader.loadDefaultMatches()
-      setMatches(defaultMatches)
+      const data = await NexusLoader.loadEvent(key)
+      const times = computeSessionTimes(data.sessions, data.cycleMs ?? manualCycleMin * 60000)
+      const loaded = sessionsToMatches(data.sessions, times)
+      if (loaded.length === 0) {
+        throw new Error('Nexus has no robot-game schedule for this event yet')
+      }
+      setTeamNames(data.teams)
+      setNexusSessions(data.sessions)
+      setNexusCycleMs(data.cycleMs)
+      setMatches(loaded)
       setCurrentIndex(0)
+      setLastRemoteAt(null)
+      lastRemoteKeyRef.current = null
+      setSessionStarted(true)
+      setNexusStatus({ state: 'ok', at: Date.now() })
     } catch (error) {
-      setLoadError('Failed to load default matches')
-      console.error('Error loading default matches:', error)
+      const message = error instanceof Error ? error.message : String(error)
+      setLoadError(`Failed to load event from Nexus: ${message}`)
+      setNexusStatus({ state: 'error', at: Date.now(), message })
+      console.error('Error loading event from Nexus:', error)
     } finally {
       setIsLoading(false)
     }
   }
 
-  const handleTeamEditorSave = (newTeams: Map<string, string>) => {
-    setTeamNames(newTeams)
-    setShowTeamEditor(false)
+  // Pull rankings from the Nexus leaderboard (only on button presses)
+  const handleLoadNexusRankings = async () => {
+    if (!eventKey) return
+    setNexusStatus({ state: 'loading' })
+    try {
+      const { rankings: loaded, unscored } = await NexusLoader.loadRankings(eventKey)
+      if (loaded.length === 0) throw new Error('No teams found on the Nexus leaderboard')
+      setRankings(loaded)
+      setNexusStatus({
+        state: 'ok',
+        at: Date.now(),
+        message: unscored ? `${unscored} team${unscored === 1 ? ' has' : 's have'} no scores yet` : undefined
+      })
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error)
+      setLoadError(`Failed to load rankings from Nexus: ${message}`)
+      setNexusStatus({ state: 'error', at: Date.now(), message })
+    }
   }
 
-  const handleTeamEditorCancel = () => {
-    setShowTeamEditor(false)
+  const handleBackToSetup = () => {
+    setMatches([])
+    setCurrentIndex(0)
+    setIsEliminationMode(false)
+    setEliminationPhase('setup')
+    setHiddenTables(new Set())
+    setSessionStarted(false)
   }
 
   const getTeamDisplay = (teamNumber: string): string => {
@@ -157,6 +260,12 @@ function App() {
     setEliminationPhase('setup')
     setMatches([]) // Clear the deck
     setCurrentIndex(0)
+
+    // Pull the Nexus leaderboard unless rankings were already entered
+    const hasRankings = rankings.some(r => (r.teamName && r.teamName.trim() !== '') || (r.teamNumber && r.teamNumber.trim() !== ''))
+    if (eventKey && !hasRankings) {
+      handleLoadNexusRankings()
+    }
   }
 
   const handleStartEliminationMatches = () => {
@@ -216,19 +325,6 @@ function App() {
     setFinalsMatches(EliminationMatchGenerator.createFinalsMatches())
     setFinalsCurrentIndex(0)
     setHiddenTables(new Set())
-  }
-
-  const handleLoadRankingsCSV = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0]
-    if (!file) return
-
-    try {
-      const loadedRankings = await RankingsLoader.loadFromFile(file)
-      setRankings(loadedRankings)
-    } catch (error) {
-      console.error('Error loading rankings CSV:', error)
-      setLoadError('Failed to load rankings CSV')
-    }
   }
 
   const handleHideTable = (tableColor: string) => {
@@ -324,6 +420,138 @@ function App() {
       setStartMatchInput(String(currentIndex + 1))
     }
   }, [currentIndex, eliminationCurrentIndex, finalsCurrentIndex, isEliminationMode, eliminationPhase])
+
+  // ======= Scoring Table -> Schedule Display Sync =======
+  // Remember the prelim schedule so a display can return to it when the scoring table leaves eliminations
+  useEffect(() => {
+    if (!isEliminationMode && matches.length > 0) qualsRef.current = matches
+  }, [matches, isEliminationMode])
+
+  const syncPhase: SyncState['phase'] = !isEliminationMode
+    ? 'quals'
+    : eliminationPhase === 'setup' ? 'elim-setup' : eliminationPhase === 'matches' ? 'elims' : 'finals'
+  const inEvent = isEliminationMode || matches.length > 0
+
+  // Scoring Table: publish (debounced) only when something displays care about changes
+  useEffect(() => {
+    if (!isScoring || !syncTopic || !inEvent) return
+    const send = () => {
+      const state: SyncState = {
+        v: 1,
+        ts: Date.now(),
+        phase: syncPhase,
+        qualIndex: isEliminationMode ? preservedIndex : currentIndex,
+        elimIndex: eliminationCurrentIndex,
+        finalsIndex: finalsCurrentIndex,
+        finalsActive: finalsInActiveMode,
+        finalsMatchNumber,
+        hiddenTables: Array.from(hiddenTables),
+        rankings: syncPhase === 'elim-setup' ? rankings.map(r => r.teamNumber || r.teamName || '') : undefined,
+        elimMatches: syncPhase === 'quals' ? [] : eliminationMatches.map(toCompact),
+        finalsMatches: syncPhase === 'finals' ? finalsMatches.map(toCompact) : []
+      }
+      publishState(syncTopic, state)
+        .then(() => { setPublishError(null); setLastPublishAt(Date.now()) })
+        .catch((e) => setPublishError(e instanceof Error ? e.message : String(e)))
+    }
+    const timer = setTimeout(send, 1000)
+    // Heartbeat: re-send the current state every 8 min so displays know the Scoring Table is still active
+    const heartbeat = setInterval(send, 8 * 60 * 1000)
+    return () => { clearTimeout(timer); clearInterval(heartbeat) }
+  }, [isScoring, syncTopic, inEvent, syncPhase, isEliminationMode, preservedIndex, currentIndex, eliminationCurrentIndex, finalsCurrentIndex, finalsInActiveMode, finalsMatchNumber, hiddenTables, rankings, eliminationMatches, finalsMatches])
+
+  const triggerPulse = useCallback(() => {
+    if (!pulseEnabled) return
+    setIsPulsing(true)
+    setTimeout(() => setIsPulsing(false), pulseDuration * 1000)
+  }, [pulseEnabled, pulseDuration])
+
+  // Schedule Display: mirror the scoring table's state
+  const applyRemoteState = useCallback((s: SyncState) => {
+    setLastRemoteAt(Date.now())
+    const key = `${s.phase}:${s.qualIndex}:${s.elimIndex}:${s.finalsIndex}:${s.finalsActive}`
+    if (lastRemoteKeyRef.current !== null && lastRemoteKeyRef.current !== key) triggerPulse()
+    lastRemoteKeyRef.current = key
+
+    const quals = qualsRef.current
+    const qualIndex = Math.max(0, Math.min(s.qualIndex, quals.length - 1))
+    if (s.phase === 'quals') {
+      setIsEliminationMode(false)
+      setEliminationPhase('setup')
+      setMatches(quals)
+      setCurrentIndex(qualIndex)
+    } else {
+      setPreservedMatches(quals)
+      setPreservedIndex(qualIndex)
+      setIsEliminationMode(true)
+      setMatches([])
+      setEliminationPhase(s.phase === 'elim-setup' ? 'setup' : s.phase === 'elims' ? 'matches' : 'finals')
+      if (s.rankings) {
+        setRankings(s.rankings.map((team, i) => /^\d+$/.test(team)
+          ? { rank: i + 1, teamNumber: team, teamName: teamNames.get(team) || '' }
+          : { rank: i + 1, teamNumber: '', teamName: team }))
+      }
+      setEliminationMatches(s.elimMatches.map((c, i) => fromCompact(c, i + 1)))
+      setEliminationCurrentIndex(s.elimIndex)
+      if (s.finalsMatches.length) setFinalsMatches(s.finalsMatches.map(c => fromCompact(c, 0)))
+      setFinalsCurrentIndex(s.finalsIndex)
+      setFinalsInActiveMode(s.finalsActive)
+      setFinalsMatchNumber(s.finalsMatchNumber)
+    }
+    setHiddenTables(new Set(s.hiddenTables))
+  }, [teamNames, triggerPulse])
+
+  // Keep the subscription stable while still calling the latest applyRemoteState
+  const applyRemoteRef = useRef(applyRemoteState)
+  useEffect(() => { applyRemoteRef.current = applyRemoteState }, [applyRemoteState])
+
+  useEffect(() => {
+    if (!isDisplay || !syncTopic || !sessionStarted) return
+    const sub = subscribeState(syncTopic, (s) => applyRemoteRef.current(s), setSyncConnected)
+    return () => { sub.close(); setSyncConnected(false) }
+  }, [isDisplay, syncTopic, sessionStarted])
+
+  // Clock tick for the status readout and schedule-time fallback
+  useEffect(() => {
+    const id = setInterval(() => setNow(Date.now()), 15000)
+    return () => clearInterval(id)
+  }, [])
+
+  // Posted start time (minutes after midnight) for each prelim match
+  const scheduleMinutes = useMemo<(number | undefined)[]>(() => {
+    if (nexusSessions.length > 0) {
+      return matchTimes(nexusSessions, computeSessionTimes(nexusSessions, effectiveCycleMs))
+        .map(t => (t === undefined ? undefined : minutesOfDay(new Date(t))))
+    }
+    // Fallback: posted times on the match objects (only used in prelims, where matches is the prelim schedule)
+    return matches.map(m => parseTimeOfDay(m.time))
+  }, [nexusSessions, effectiveCycleMs, matches])
+
+  // Display Matches with no recent data from the scoring table: follow the posted schedule times (time of day only)
+  useEffect(() => {
+    if (!isDisplay || !sessionStarted || syncFresh || isEliminationMode || matches.length === 0) return
+    if (scheduleMinutes.every(m => m === undefined)) return
+    const nowMin = minutesOfDay(new Date(now))
+    let best = 0
+    scheduleMinutes.forEach((m, i) => { if (m !== undefined && m <= nowMin) best = i })
+    best = Math.min(best, matches.length - 1)
+    if (best !== currentIndex) {
+      setCurrentIndex(best)
+      triggerPulse()
+    }
+  }, [isDisplay, sessionStarted, syncFresh, isEliminationMode, matches.length, scheduleMinutes, now, currentIndex, triggerPulse])
+
+  // ======= How-To (Esc) =======
+  useEffect(() => {
+    const handleEsc = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape') return
+      if (showScoringWarning) setShowScoringWarning(false)
+      else if (showRankingPopup) setShowRankingPopup(false)
+      else setShowHowTo(prev => !prev)
+    }
+    window.addEventListener('keydown', handleEsc)
+    return () => window.removeEventListener('keydown', handleEsc)
+  }, [showRankingPopup, showScoringWarning])
 
   // ======= Confetti =======
   const createConfetti = useCallback(() => {
@@ -453,22 +681,10 @@ function App() {
   if (matches.length === 0 && !isEliminationMode) {
     return (
       <div className="upload-container">
-        <h1>FLL Qualifier Display</h1>
+        <h1>Red Hawk Rumble FLL Qualifier</h1>
         <div className="upload-section">
           {isLoading ? (
             <div className="loading-message">Loading matches...</div>
-          ) : showTableEditor ? (
-            <TableEditor
-              initialMatches={defaultMatches}
-              onSave={handleTableEditorSave}
-              onCancel={handleTableEditorCancel}
-            />
-          ) : showTeamEditor ? (
-            <TeamEditor
-              initialTeams={teamNames}
-              onSave={handleTeamEditorSave}
-              onCancel={handleTeamEditorCancel}
-            />
           ) : (
             <>
               {loadError && <div className="error-message">{loadError}</div>}
@@ -477,17 +693,54 @@ function App() {
               <div className="data-source-options">
                 <div className="data-source-option">
                   <h3>Start Event</h3>
-                  <div style={{display: 'flex', alignItems: 'center', gap: '1rem', justifyContent: 'center'}}>
-                    <button
-                      onClick={handleLoadDefaultMatches}
-                      className="upload-label"
-                      style={{border: 'none', cursor: 'pointer'}}
+                  <div className="start-event-form">
+                    <label
+                      className="start-event-field has-tooltip"
+                      data-tooltip="The event's address on fll.nexus, after the domain. Open your event on fll.nexus and copy the part of the URL that looks like /region/massachusetts/event/melrose (a full fll.nexus link works too)."
                     >
-                      Rumble 2025
-                    </button>
+                      <span>Nexus Event</span>
+                      <input
+                        type="text"
+                        value={eventPathInput}
+                        onChange={(e) => setEventPathInput(e.target.value)}
+                        onKeyDown={(e) => { if (e.key === 'Enter') handleStartEvent() }}
+                        placeholder="/region/massachusetts/event/melrose"
+                        className="config-input"
+                      />
+                    </label>
+                    <label
+                      className="start-event-field has-tooltip"
+                      data-tooltip="What this screen is for."
+                    >
+                      <span>User Type</span>
+                      <select
+                        value={userType}
+                        onChange={(e) => { setUserType(e.target.value as UserType); storage.set('userType', e.target.value) }}
+                        className="config-input"
+                      >
+                        <option value="schedule">Display Matches</option>
+                        <option value="ranking">Ranking Display</option>
+                        <option value="scoring">Scoring Table*</option>
+                      </select>
+                    </label>
+                    <div style={{display: 'flex', alignItems: 'center', gap: '1rem', justifyContent: 'center'}}>
+                      <button
+                        onClick={() => handleStartEvent()}
+                        className="upload-label"
+                        style={{border: 'none', cursor: 'pointer'}}
+                      >
+                        Start
+                      </button>
+                      <button
+                        onClick={() => setShowHowTo(true)}
+                        className="back-button secondary-button"
+                      >
+                        How To
+                      </button>
+                    </div>
                   </div>
                   <p className="instructions">
-                    Select a pre-loaded prelim match schedule and team list.
+                    Loads the team list and robot-game schedule from fll.nexus.
                   </p>
                 </div>
 
@@ -512,38 +765,6 @@ function App() {
                 {/* Advanced Options - hidden by default */}
                 {showAdvancedOptions && (
                   <>
-                    <div className="data-source-option" style={{marginTop: '1rem', padding: '1.5rem'}}>
-                      <h3 style={{fontSize: '1rem', marginBottom: '0.75rem'}}>Custom Match Schedule</h3>
-                      <div style={{display: 'flex', alignItems: 'center', gap: '1rem', justifyContent: 'center'}}>
-                        <button
-                          onClick={() => setShowTableEditor(true)}
-                          className="upload-label"
-                          style={{border: 'none', cursor: 'pointer', padding: '0.75rem 1.5rem', fontSize: '1rem'}}
-                        >
-                          Open Table Editor
-                        </button>
-                      </div>
-                      <p className="instructions" style={{fontSize: '0.8rem', marginTop: '0.5rem', marginBottom: '0'}}>
-                        Enter custom match schedule manually
-                      </p>
-                    </div>
-
-                    <div className="data-source-option" style={{padding: '1.5rem'}}>
-                      <h3 style={{fontSize: '1rem', marginBottom: '0.75rem'}}>Custom Team Names</h3>
-                      <div style={{display: 'flex', alignItems: 'center', gap: '1rem', justifyContent: 'center'}}>
-                        <button
-                          onClick={() => setShowTeamEditor(true)}
-                          className="upload-label"
-                          style={{border: 'none', cursor: 'pointer', padding: '0.75rem 1.5rem', fontSize: '1rem'}}
-                        >
-                          Open Team Editor
-                        </button>
-                      </div>
-                      <p className="instructions" style={{fontSize: '0.8rem', marginTop: '0.5rem', marginBottom: '0'}}>
-                        Enter custom team names and numbers.
-                      </p>
-                    </div>
-
                     <div className="animation-config">
                       <h3>Animation Settings</h3>
 
@@ -641,7 +862,7 @@ function App() {
           )}
         </div>
         <p className="instructions">
-          Once you start an event, you can use the buttons on the top bar to navigate preliminary and elimination matches.
+          Press Esc at any time to open the How To guide.
         </p>
         <div style={{
           marginTop: '2rem',
@@ -672,6 +893,50 @@ function App() {
             View on GitHub
           </a>
         </div>
+        {showRankingPopup && eventKey && (
+          <div className="modal-backdrop" onClick={() => setShowRankingPopup(false)}>
+            <div className="modal-dialog modal-centered" onClick={(e) => e.stopPropagation()} role="dialog" aria-modal="true">
+              <button className="modal-close" onClick={() => setShowRankingPopup(false)} title="Close (Esc)">×</button>
+              <h2>Ranking Display</h2>
+              <p>Rankings are shown live on the Nexus leaderboard:</p>
+              <p>
+                <a href={nexusPageUrl(eventKey, 'leaderboard')} target="_blank" rel="noopener noreferrer" className="upload-label" style={{display: 'inline-block', textDecoration: 'none'}}>
+                  Open Rankings on Nexus
+                </a>
+              </p>
+              <p>Once it's open, click the full-screen icon on the leaderboard page to go into full screen mode.</p>
+            </div>
+          </div>
+        )}
+        {showScoringWarning && (
+          <div className="modal-backdrop" onClick={() => setShowScoringWarning(false)}>
+            <div className="modal-dialog" onClick={(e) => e.stopPropagation()} role="alertdialog" aria-modal="true">
+              <h2>⚠️ Scoring Table</h2>
+              <p>
+                Only <b>one</b> Scoring Table should be running at a time. The Scoring Table controls the match
+                number and event stage for every screen at the event.
+              </p>
+              <p>
+                To follow along with the match progression, choose <b>Display Matches</b> instead.
+              </p>
+              <div className="modal-actions">
+                <button className="back-button secondary-button" onClick={() => setShowScoringWarning(false)}>
+                  Go Back
+                </button>
+                <button
+                  className="elimination-button secondary-button"
+                  onClick={() => {
+                    setShowScoringWarning(false)
+                    handleStartEvent(true)
+                  }}
+                >
+                  Continue
+                </button>
+              </div>
+            </div>
+          </div>
+        )}
+        {showHowTo && <HowToDialog onClose={() => setShowHowTo(false)} />}
       </div>
     )
   }
@@ -693,7 +958,12 @@ function App() {
         </div>
       )}
       <div className="controls">
-        {!isEliminationMode ? (
+        {isDisplay ? (
+          // Schedule Display follows the Scoring Table; it never sets the match or event stage
+          <button onClick={handleBackToSetup} className="back-button secondary-button">
+            Back to Setup
+          </button>
+        ) : !isEliminationMode ? (
           currentIndex === matches.length - 1 && matches.length > 0 ? (
             <>
               <div className="button-group">
@@ -810,7 +1080,7 @@ function App() {
           </label>
         </div>
         {/* Hide Current Match input in Finals mode */}
-        {!(isEliminationMode && eliminationPhase === 'finals') && (
+        {!(isEliminationMode && eliminationPhase === 'finals') && !(isDisplay && isEliminationMode && eliminationPhase === 'setup') && (
           <div className="control-group match-range-group">
             <label htmlFor="current-match">Current Match:</label>
             <input
@@ -820,6 +1090,7 @@ function App() {
               max={isEliminationMode && eliminationPhase === 'matches' ? eliminationMatches.length : matches.length}
               value={startMatchInput}
               onChange={handleMatchIndexChange}
+              disabled={isDisplay}
             />
             <span className="status-text">of {isEliminationMode && eliminationPhase === 'matches' ? eliminationMatches.length : matches.length}</span>
           </div>
@@ -827,42 +1098,27 @@ function App() {
       </div>
 
       <div className="display-area">
-        {isEliminationMode && eliminationPhase === 'setup' ? (
+        {isEliminationMode && eliminationPhase === 'setup' && isDisplay ? (
+          <div className="playoffs-pending">
+            <h2>Qualifying Matches have completed!</h2>
+            <p>The Playoffs will begin shortly</p>
+          </div>
+        ) : isEliminationMode && eliminationPhase === 'setup' ? (
           <>
             {/* Show rankings first during setup */}
             <div className="on-deck on-deck-setup">
               <div className="on-deck-header">
                 <h2>Team Rankings</h2>
-                {!isTipVisible && (
-                  <button className="show-tip-button" onClick={() => setIsTipVisible(true)} title="Show Tip">
-                    💡
+                {!isDisplay && eventKey && (
+                  <button
+                    onClick={handleLoadNexusRankings}
+                    className="elimination-button secondary-button"
+                    disabled={nexusStatus.state === 'loading'}
+                  >
+                    {nexusStatus.state === 'loading' ? 'Loading…' : 'Reload Rankings from Nexus'}
                   </button>
                 )}
               </div>
-              {isTipVisible && (
-                <div className="table-editor-instructions">
-                  <button className="hide-table-button" onClick={() => setIsTipVisible(false)} title="Hide Tip">
-                    ×
-                  </button>
-                  <p>Enter team rankings below. Then press 'Start Elimination Matches'.</p>
-                  <p>🔗 Quick Option 1: Copy & Paste from Excel/Google Sheets. Copy an ordered column of team names. Then put your cursor in top cell of the table below. Then Paste.❗Do not copy a table header.</p>
-                  <div>
-                    <p>📑 Quick Option 2: Download the Nexus Ranking CSV (Judging&gt;View Rankings&gt;<img src="downloadicon.png" alt="downloadicon" style={{ height: '1.5em', width: 'auto', display: 'inline', verticalAlign: 'top', marginLeft: '2px', marginRight: '2px', filter: 'invert(0.6) brightness(2)' }} />&gt;Download Rankings CSV).&nbsp;
-                      <label htmlFor="rankings-csv-upload" style={{ cursor: 'pointer', color: '#4a9eff' }}>
-                      Then click here to upload that CSV.
-                      </label>
-                      ❗Leave the CSV exactly how Nexus formatted it.
-                    </p>
-                    <input
-                      id="rankings-csv-upload"
-                      type="file"
-                      accept=".csv"
-                      onChange={handleLoadRankingsCSV}
-                      style={{ display: 'none' }}
-                    />
-                  </div>
-                </div>
-              )}
               <div className="on-deck-list">
                 <RankingsTable
                   rankings={rankings}
@@ -879,12 +1135,12 @@ function App() {
                   ? (eliminationPhase === 'finals' ? 'Finals Match' : 'Elimination Match')
                   : 'Current Match'}
               </h2>
-              {isEliminationMode && eliminationPhase === 'finals' && !finalsInActiveMode && (
+              {isEliminationMode && eliminationPhase === 'finals' && !finalsInActiveMode && !isDisplay && (
                 <p style={{ fontSize: '0.9rem', marginBottom: '1rem', color: '#999' }}>
                   Configure the finals matches manually. Use the dropdowns and inputs to fill in each table's information. Then press 'Start Match'.
                 </p>
               )}
-              {isEliminationMode && eliminationPhase === 'finals' && finalsInActiveMode && (
+              {isEliminationMode && eliminationPhase === 'finals' && finalsInActiveMode && !isDisplay && (
                 <p style={{ fontSize: '0.9rem', marginBottom: '1rem', color: '#999' }}>
                   Press 'Next Match' to configure another finals match.
                 </p>
@@ -902,7 +1158,7 @@ function App() {
                 <div className="table-number table-red">R</div>
                 <div className="match-number">
                   {isEliminationMode && eliminationPhase === 'finals' ? (
-                    finalsInActiveMode ? (
+                    (finalsInActiveMode || isDisplay) ? (
                       finalsMatchNumber ? `Finals Match #${finalsMatchNumber}` : 'Finals Match'
                     ) : (
                       <div style={{ display: 'flex', alignItems: 'center', gap: '0.3rem', justifyContent: 'center' }}>
@@ -930,7 +1186,7 @@ function App() {
                     : `Match #${displayMatch.number}`}
                 </div>
                 <div className="team team-red team-1">
-                  {isEliminationMode && eliminationPhase === 'finals' && !finalsInActiveMode ? (
+                  {isEliminationMode && eliminationPhase === 'finals' && !finalsInActiveMode && !isDisplay ? (
                     <div className="team-dropdown-container-inline">
                       <span className="team-label-inline">R1:</span>
                       <select
@@ -951,7 +1207,7 @@ function App() {
                   )}
                 </div>
                 <div className="team team-red team-2">
-                  {isEliminationMode && eliminationPhase === 'finals' && !finalsInActiveMode ? (
+                  {isEliminationMode && eliminationPhase === 'finals' && !finalsInActiveMode && !isDisplay ? (
                     <div className="team-dropdown-container-inline">
                       <span className="team-label-inline">R2:</span>
                       <select
@@ -985,7 +1241,7 @@ function App() {
                 <div className="table-number table-green">G</div>
                 <div className="match-number">
                   {isEliminationMode && eliminationPhase === 'finals' ? (
-                    finalsInActiveMode ? (
+                    (finalsInActiveMode || isDisplay) ? (
                       finalsMatchNumber ? `Finals Match #${finalsMatchNumber}` : 'Finals Match'
                     ) : (
                       <div style={{ display: 'flex', alignItems: 'center', gap: '0.3rem', justifyContent: 'center' }}>
@@ -1013,7 +1269,7 @@ function App() {
                     : `Match #${displayMatch.number}`}
                 </div>
                 <div className="team team-green team-1">
-                  {isEliminationMode && eliminationPhase === 'finals' && !finalsInActiveMode ? (
+                  {isEliminationMode && eliminationPhase === 'finals' && !finalsInActiveMode && !isDisplay ? (
                     <div className="team-dropdown-container-inline">
                       <span className="team-label-inline">G1:</span>
                       <select
@@ -1034,7 +1290,7 @@ function App() {
                   )}
                 </div>
                 <div className="team team-green team-2">
-                  {isEliminationMode && eliminationPhase === 'finals' && !finalsInActiveMode ? (
+                  {isEliminationMode && eliminationPhase === 'finals' && !finalsInActiveMode && !isDisplay ? (
                     <div className="team-dropdown-container-inline">
                       <span className="team-label-inline">G2:</span>
                       <select
@@ -1068,7 +1324,7 @@ function App() {
                 <div className="table-number table-blue">B</div>
                 <div className="match-number">
                   {isEliminationMode && eliminationPhase === 'finals' ? (
-                    finalsInActiveMode ? (
+                    (finalsInActiveMode || isDisplay) ? (
                       finalsMatchNumber ? `Finals Match #${finalsMatchNumber}` : 'Finals Match'
                     ) : (
                       <div style={{ display: 'flex', alignItems: 'center', gap: '0.3rem', justifyContent: 'center' }}>
@@ -1096,7 +1352,7 @@ function App() {
                     : `Match #${displayMatch.number}`}
                 </div>
                 <div className="team team-blue team-1">
-                  {isEliminationMode && eliminationPhase === 'finals' && !finalsInActiveMode ? (
+                  {isEliminationMode && eliminationPhase === 'finals' && !finalsInActiveMode && !isDisplay ? (
                     <div className="team-dropdown-container-inline">
                       <span className="team-label-inline">B1:</span>
                       <select
@@ -1117,7 +1373,7 @@ function App() {
                   )}
                 </div>
                 <div className="team team-blue team-2">
-                  {isEliminationMode && eliminationPhase === 'finals' && !finalsInActiveMode ? (
+                  {isEliminationMode && eliminationPhase === 'finals' && !finalsInActiveMode && !isDisplay ? (
                     <div className="team-dropdown-container-inline">
                       <span className="team-label-inline">B2:</span>
                       <select
@@ -1240,6 +1496,58 @@ function App() {
           </>
         )}
       </div>
+
+      {/* Status bar: sync source + Nexus data (reserved strip at the bottom, never overlaps content) */}
+      <div className="status-bar">
+        <div className="status-item">
+          <span className={`status-dot ${
+            isScoring ? (!syncTopic || publishError ? 'bad' : 'good') : displaySyncState
+          }`} />
+          {isScoring
+            ? (!syncTopic
+              ? 'Scoring Table · not broadcasting (no event path)'
+              : publishError
+              ? `Scoring Table · broadcast failed (${publishError})`
+              : `Scoring Table · broadcasting${lastPublishAt ? ` · ${formatAgo(now - lastPublishAt)}` : ''}`)
+            : `${displaySyncState === 'good'
+                ? 'Synced to Scoring Table'
+                : displaySyncState === 'warn' ? 'Waiting for Scoring Table' : 'Not connected to Scoring Table'
+              }${lastRemoteAt !== null ? ` · last update ${formatAgo(now - lastRemoteAt)}` : ''}${
+                displaySyncState === 'good' ? ''
+                  : scheduleMinutes.some(m => m !== undefined) ? ' · using schedule times' : ' · no schedule times'
+              }`}
+        </div>
+        <div className="status-item">
+          <span className={`status-dot ${nexusStatus.state === 'ok' ? 'good' : nexusStatus.state === 'error' ? 'bad' : ''}`} />
+          {nexusStatus.state === 'loading'
+            ? 'Nexus · loading…'
+            : nexusStatus.state === 'error'
+            ? `Nexus · error: ${nexusStatus.message}`
+            : nexusStatus.state === 'ok' && nexusStatus.at
+            ? `Nexus · pulled ${new Date(nexusStatus.at).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}${nexusStatus.message ? ` · ${nexusStatus.message}` : ''}`
+            : 'Nexus · not used'}
+        </div>
+        {/* Display Matches following the schedule (yellow/red): minutes between match starts, if Nexus doesn't list it */}
+        {isDisplay && displaySyncState !== 'good' && nexusCycleMs === null && (
+          <div className="status-item">
+            <label>
+              Match spacing:{' '}
+              <input
+                type="number"
+                min="1"
+                step="0.5"
+                value={manualCycleMin}
+                onChange={(e) => {
+                  const v = parseFloat(e.target.value)
+                  if (v > 0) { setManualCycleMin(v); storage.set('manualCycleMin', String(v)) }
+                }}
+              />{' '}min
+            </label>
+          </div>
+        )}
+      </div>
+
+      {showHowTo && <HowToDialog onClose={() => setShowHowTo(false)} />}
     </div>
   )
 }

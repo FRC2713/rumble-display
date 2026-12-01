@@ -1,0 +1,223 @@
+import { useEffect, useState } from 'react'
+
+type HowToDialogProps = {
+  onClose: () => void
+}
+
+/* ---------- Small animated illustrations (pure CSS, see .howto-* in App.css) ---------- */
+
+function StartVisual() {
+  return (
+    <div className="howto-visual">
+      <div className="howto-mock-input">
+        <span className="howto-typing">/region/massachusetts/event/melrose</span>
+      </div>
+      <div className="howto-mock-select">Display Matches ▾</div>
+      <div className="howto-mock-button howto-press">Start</div>
+    </div>
+  )
+}
+
+function RolesVisual() {
+  return (
+    <div className="howto-visual howto-roles">
+      <div className="howto-role">
+        <div className="howto-device howto-broadcaster">🎛️</div>
+        <span>Scoring Table</span>
+        <small>only one</small>
+      </div>
+      <div className="howto-waves">
+        <span /><span /><span />
+      </div>
+      <div className="howto-role">
+        <div className="howto-screens">
+          {[0, 1, 2].map(i => (
+            <div key={i} className="howto-device howto-screen" style={{ animationDelay: `${0.4 + i * 0.25}s` }}>📺</div>
+          ))}
+        </div>
+        <span>Display Matches</span>
+        <small>follow along</small>
+      </div>
+      <div className="howto-role howto-role-sep">
+        <div className="howto-device">🏆</div>
+        <span>Ranking Display</span>
+        <small>Nexus leaderboard</small>
+      </div>
+    </div>
+  )
+}
+
+function MatchesVisual() {
+  const [match, setMatch] = useState(1)
+  useEffect(() => {
+    const id = setInterval(() => setMatch(m => (m % 4) + 1), 1600)
+    return () => clearInterval(id)
+  }, [])
+  return (
+    <div className="howto-visual">
+      <div className="howto-mock-button howto-press-loop">Next Match</div>
+      <div className="howto-tables" key={match}>
+        {(['red', 'green', 'blue'] as const).map(c => (
+          <div key={c} className="howto-table howto-pop">
+            <div className={`howto-table-label howto-${c}`}>{c[0].toUpperCase()}</div>
+            <div className="howto-table-match">Match #{match}</div>
+          </div>
+        ))}
+      </div>
+    </div>
+  )
+}
+
+function PlayoffsVisual() {
+  const rows = ['Team A', 'Team B', 'Team C', 'Team D']
+  return (
+    <div className="howto-visual">
+      <div className="howto-mock-button howto-press">Reload Rankings from Nexus</div>
+      <div className="howto-rankings">
+        {rows.map((t, i) => (
+          <div key={t} className="howto-rank-row" style={{ animationDelay: `${0.6 + i * 0.2}s` }}>
+            <span className="howto-rank">#{i + 1}</span>
+            <span>{t}</span>
+          </div>
+        ))}
+      </div>
+    </div>
+  )
+}
+
+function SyncVisual() {
+  const states = [
+    { dot: 'good', text: 'Synced to Scoring Table · last update 1m ago', spacing: false },
+    { dot: 'warn', text: 'Waiting for Scoring Table · using schedule times', spacing: true },
+    { dot: 'bad', text: 'Not connected to Scoring Table · using schedule times', spacing: true }
+  ]
+  const [i, setI] = useState(0)
+  useEffect(() => {
+    const id = setInterval(() => setI(n => (n + 1) % states.length), 2200)
+    return () => clearInterval(id)
+  }, [states.length])
+  const st = states[i]
+  return (
+    <div className="howto-visual">
+      <div className="howto-mock-screen howto-sync-screen">
+        <div className="howto-mock-match">{st.spacing ? 'Match #7 (by the clock)' : 'Match #7'}</div>
+        <div className="howto-mock-statusbar" key={i}>
+          <span className={`status-dot ${st.dot}`} /> {st.text}
+          {st.spacing && <span className="howto-mock-spacing">Match spacing: <b>10</b> min</span>}
+        </div>
+      </div>
+      <div className="howto-legend">
+        <span><span className="status-dot good" /> following Scoring Table</span>
+        <span><span className="status-dot warn" /> nothing for 15 min</span>
+        <span><span className="status-dot bad" /> not connected</span>
+      </div>
+    </div>
+  )
+}
+
+function StatusVisual() {
+  return (
+    <div className="howto-visual">
+      <div className="howto-mock-screen">
+        <div className="howto-mock-readout">
+          <span className="howto-dot" /> Synced to Scoring Table
+          <br />Nexus · pulled 9:01 AM
+        </div>
+      </div>
+      <div className="howto-keys">
+        <span><kbd>Esc</kbd> this guide</span>
+        <span><kbd>Space</kbd> a fun surprise :)</span>
+      </div>
+    </div>
+  )
+}
+
+const STEPS = [
+  {
+    title: 'Start the event',
+    visual: <StartVisual />,
+    text: "Enter the event's Nexus path (the part after fll.nexus in its URL), pick a User Type, and press Start. Teams and the match schedule load from Nexus."
+  },
+  {
+    title: 'Pick a User Type',
+    visual: <RolesVisual />,
+    text: 'One Scoring Table runs the matches. Every Display Matches screen follows it automatically. Ranking Display opens the live Nexus leaderboard.'
+  },
+  {
+    title: 'Run the matches',
+    visual: <MatchesVisual />,
+    text: 'Scoring Table: press Next Match, or type a number in Current Match. All Display Matches screens update within a second or two.'
+  },
+  {
+    title: 'Playoffs',
+    visual: <PlayoffsVisual />,
+    text: 'Press Go To Eliminations and rankings are pulled from Nexus. Reload once final scores are in, then press Start Elimination Matches. Meanwhile, Display Matches screens show a waiting page while the Scoring Table verifies the rankings.'
+  },
+  {
+    title: 'When the Scoring Table goes quiet',
+    visual: <SyncVisual />,
+    text: "Display Matches screens follow the Scoring Table (green). If they lose the connection (red) or hear nothing for 15 minutes (yellow), they pick the current match by the schedule's posted times. If Nexus doesn't list the time between matches, set Match spacing (minutes from one match start to the next) in the status bar."
+  },
+  {
+    title: 'Status & shortcuts',
+    visual: <StatusVisual />,
+    text: "The bottom-right corner shows whether a screen follows the Scoring Table or the schedule's times, and when Nexus data was pulled."
+  }
+]
+
+export function HowToDialog({ onClose }: HowToDialogProps) {
+  const [step, setStep] = useState(0)
+  const last = STEPS.length - 1
+
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'ArrowRight') setStep(s => Math.min(s + 1, last))
+      if (e.key === 'ArrowLeft') setStep(s => Math.max(s - 1, 0))
+    }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [last])
+
+  const current = STEPS[step]
+
+  return (
+    <div className="modal-backdrop" onClick={onClose}>
+      <div className="modal-dialog how-to-dialog" onClick={(e) => e.stopPropagation()} role="dialog" aria-modal="true">
+        <button className="modal-close" onClick={onClose} title="Close (Esc)">×</button>
+        <div className="howto-step-count">How To · Step {step + 1} of {STEPS.length}</div>
+        <h2>{current.title}</h2>
+
+        {/* key restarts the animations each time the step changes */}
+        <div className="howto-stage" key={step}>{current.visual}</div>
+
+        <p className="howto-text">{current.text}</p>
+
+        <div className="howto-nav">
+          <button
+            className="back-button secondary-button"
+            onClick={() => setStep(s => s - 1)}
+            style={{ visibility: step === 0 ? 'hidden' : 'visible' }}
+          >
+            Back
+          </button>
+          <div className="howto-dots">
+            {STEPS.map((s, i) => (
+              <button
+                key={s.title}
+                className={`howto-dot-btn ${i === step ? 'active' : ''} ${i < step ? 'done' : ''}`}
+                onClick={() => setStep(i)}
+                aria-label={`Step ${i + 1}: ${s.title}`}
+              />
+            ))}
+          </div>
+          <button
+            className="elimination-button secondary-button"
+            onClick={() => (step === last ? onClose() : setStep(s => s + 1))}
+          >
+            {step === last ? 'Done' : 'Next'}
+          </button>
+        </div>
+      </div>
+    </div>
+  )
+}
