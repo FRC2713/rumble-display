@@ -18,23 +18,6 @@ export class TeamLoader {
   }
 
   /**
-   * Load the default team names CSV file from the repository
-   */
-  static async loadDefaultTeams(): Promise<Map<string, string>> {
-    try {
-      const response = await fetch(`${import.meta.env.BASE_URL}rhr25-teams.csv`)
-      if (!response.ok) {
-        throw new Error(`Failed to load default teams: ${response.statusText}`)
-      }
-      const text = await response.text()
-      return this.parseTeamCSV(text)
-    } catch (error) {
-      console.error('Error loading default teams:', error)
-      return new Map()
-    }
-  }
-
-  /**
    * Load teams from a user-uploaded file
    */
   static async loadFromFile(file: File): Promise<Map<string, string>> {

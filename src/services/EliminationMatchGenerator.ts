@@ -3,7 +3,7 @@ import type { TeamRanking } from '../components/RankingsTable'
 
 export class EliminationMatchGenerator {
   /**
-   * Match schedule from rhr25-elim-matches.csv
+   * Elimination match schedule (by ranking)
    * Format: Match #,R1,R2,G1,G2,B1,B2 (values are rankings, not team numbers)
    * 1,1,30,2,29,3,28
    * 2,4,27,5,26,6,25

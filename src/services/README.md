@@ -34,7 +34,6 @@ Handles loading and parsing CSV files containing team names.
 ### Methods
 
 - `parseTeamCSV(text: string): Map<string, string>` - Parse CSV text into a Map of team number -> team name
-- `loadDefaultTeams(): Promise<Map<string, string>>` - Load the default rhr25-teams.csv from the repository
 - `loadFromFile(file: File): Promise<Map<string, string>>` - Load teams from a user-uploaded CSV file
 - `getTeamDisplay(teamNumber: string, teamMap: Map<string, string>): string` - Get display name for a team (returns name if available, otherwise #<team-number>)
 
@@ -63,8 +62,8 @@ import { TeamLoader } from './services/TeamLoader'
 // Load default matches
 const matches = await CsvLoader.loadDefaultMatches()
 
-// Load default team names
-const teams = await TeamLoader.loadDefaultTeams()
+// Parse team names
+const teams = TeamLoader.parseTeamCSV(csvText)
 
 // Get display name for a team
 const displayName = TeamLoader.getTeamDisplay('64989', teams) // Returns "Robocats"

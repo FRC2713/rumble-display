@@ -42,6 +42,9 @@ const fromCompact = (c: CompactMatch, number: number): Match => ({
   ...(c.rk ? { r1Rank: c.rk[0], r2Rank: c.rk[1], g1Rank: c.rk[2], g2Rank: c.rk[3], b1Rank: c.rk[4], b2Rank: c.rk[5] } : {})
 })
 
+const emptyRankings = (): TeamRanking[] =>
+  Array.from({ length: 30 }, (_, i) => ({ rank: i + 1, teamName: '', teamNumber: '' }))
+
 const minutesOfDay = (d: Date) => d.getHours() * 60 + d.getMinutes() + d.getSeconds() / 60
 
 /** Parse "9:00 AM", "9:00am", or "13:10" into minutes after midnight. */
@@ -81,13 +84,7 @@ function App() {
   const [useTeamNames, setUseTeamNames] = useState<boolean>(true)
   const [isEliminationMode, setIsEliminationMode] = useState<boolean>(false)
   const [eliminationPhase, setEliminationPhase] = useState<'setup' | 'matches' | 'finals'>('setup')
-  const [rankings, setRankings] = useState<TeamRanking[]>(
-    Array.from({ length: 30 }, (_, i) => ({
-      rank: i + 1,
-      teamName: '',
-      teamNumber: ''
-    }))
-  )
+  const [rankings, setRankings] = useState<TeamRanking[]>(emptyRankings)
   const [eliminationMatches, setEliminationMatches] = useState<Match[]>([])
   const [eliminationCurrentIndex, setEliminationCurrentIndex] = useState<number>(0)
   const [finalsMatches, setFinalsMatches] = useState<Match[]>(
@@ -112,6 +109,8 @@ function App() {
   const [showRankingPopup, setShowRankingPopup] = useState<boolean>(false)
   const [showHowTo, setShowHowTo] = useState<boolean>(false)
   const [showScoringWarning, setShowScoringWarning] = useState<boolean>(false)
+  const [sidebarCollapsed, setSidebarCollapsed] = useState<boolean>(() => storage.get('sidebarCollapsed') === '1')
+  const [showResetConfirm, setShowResetConfirm] = useState<boolean>(false)
   const [sessionStarted, setSessionStarted] = useState<boolean>(false)
   const [syncConnected, setSyncConnected] = useState<boolean>(false)
   const [lastRemoteAt, setLastRemoteAt] = useState<number | null>(null)
@@ -304,27 +303,86 @@ function App() {
     }
   }
 
-  const handleExitEliminationMode = () => {
-    // If in finals mode, go back to the last elimination match
-    if (eliminationPhase === 'finals') {
-      setEliminationPhase('matches')
-      setEliminationCurrentIndex(eliminationMatches.length - 1)
-      setHiddenTables(new Set()) // Clear hidden tables when going back
-      return
-    }
-
-    // Otherwise, exit elimination mode completely
-    // Restore the preserved matches and index
-    setMatches(preservedMatches)
-    setCurrentIndex(preservedIndex)
-
+  // Scoring Table "Reset": back to the setup page with everything unloaded
+  const handleResetEvent = () => {
+    setShowResetConfirm(false)
+    setMatches([])
+    setCurrentIndex(0)
+    setPreservedMatches([])
+    setPreservedIndex(0)
+    qualsRef.current = []
     setIsEliminationMode(false)
     setEliminationPhase('setup')
+    setRankings(emptyRankings())
     setEliminationMatches([])
     setEliminationCurrentIndex(0)
     setFinalsMatches(EliminationMatchGenerator.createFinalsMatches())
     setFinalsCurrentIndex(0)
+    setFinalsInActiveMode(false)
+    setFinalsMatchNumber('')
     setHiddenTables(new Set())
+    setTeamNames(new Map())
+    setNexusSessions([])
+    setNexusCycleMs(null)
+    setNexusStatus({ state: 'idle' })
+    setEventKey(null)
+    setLoadError(null)
+    setSessionStarted(false)
+    setLastPublishAt(null)
+    setPublishError(null)
+  }
+
+  // ======= Event timeline (Scoring Table sidebar) =======
+  type Stage = 'setup' | 'quals' | 'rankings' | 'elims' | 'finals'
+  const currentStage: Stage = !isEliminationMode
+    ? 'quals'
+    : eliminationPhase === 'setup' ? 'rankings' : eliminationPhase === 'matches' ? 'elims' : 'finals'
+  const rankingsComplete = rankings.length > 0 &&
+    rankings.every(r => (r.teamName && r.teamName.trim() !== '') || (r.teamNumber && r.teamNumber.trim() !== ''))
+  const canGoToElims = eliminationMatches.length > 0 || rankingsComplete
+
+  // Jump to any stage of the event. Elimination and finals data are kept when moving around.
+  const goToStage = (stage: Stage) => {
+    if (stage === currentStage) return
+    if (stage === 'setup') {
+      handleBackToSetup()
+      return
+    }
+    if (stage === 'quals') {
+      setMatches(preservedMatches.length ? preservedMatches : qualsRef.current)
+      setCurrentIndex(preservedIndex)
+      setIsEliminationMode(false)
+      setEliminationPhase('setup')
+      setFinalsInActiveMode(false)
+      setHiddenTables(new Set())
+      return
+    }
+    if (!isEliminationMode) {
+      if (stage === 'rankings') {
+        handleSetEliminationMode() // also pulls Nexus rankings if none are entered yet
+        return
+      }
+      setPreservedMatches(matches)
+      setPreservedIndex(currentIndex)
+      setIsEliminationMode(true)
+      setMatches([])
+      setCurrentIndex(0)
+    }
+    setFinalsInActiveMode(false)
+    if (stage === 'rankings') {
+      setEliminationPhase('setup')
+      setEliminationCurrentIndex(0)
+    } else if (stage === 'elims') {
+      if (currentStage === 'rankings' || eliminationMatches.length === 0) {
+        handleStartEliminationMatches() // (re)build from the current rankings
+      } else {
+        setEliminationPhase('matches')
+      }
+      setFinalsCurrentIndex(0)
+    } else {
+      setEliminationPhase('finals')
+      setFinalsCurrentIndex(0)
+    }
   }
 
   const handleHideTable = (tableColor: string) => {
@@ -546,12 +604,13 @@ function App() {
     const handleEsc = (e: KeyboardEvent) => {
       if (e.key !== 'Escape') return
       if (showScoringWarning) setShowScoringWarning(false)
+      else if (showResetConfirm) setShowResetConfirm(false)
       else if (showRankingPopup) setShowRankingPopup(false)
       else setShowHowTo(prev => !prev)
     }
     window.addEventListener('keydown', handleEsc)
     return () => window.removeEventListener('keydown', handleEsc)
-  }, [showRankingPopup, showScoringWarning])
+  }, [showRankingPopup, showScoringWarning, showResetConfirm])
 
   // ======= Confetti =======
   const createConfetti = useCallback(() => {
@@ -916,6 +975,11 @@ function App() {
                 Only <b>one</b> Scoring Table should be running at a time. The Scoring Table controls the match
                 number and event stage for every screen at the event.
               </p>
+              <br />
+              <p>
+                <i><b>Multiple Scoring Tables running at the same time will cause unexpected behavior.</b></i>
+              </p>
+              <br />
               <p>
                 To follow along with the match progression, choose <b>Display Matches</b> instead.
               </p>
@@ -941,8 +1005,75 @@ function App() {
     )
   }
 
+  const timeline: { stage: Stage; label: string; detail: string; disabled?: boolean }[] = [
+    { stage: 'setup', label: 'Setup', detail: 'Event & user type' },
+    {
+      stage: 'quals',
+      label: 'Qualifying Matches',
+      detail: (() => {
+        const total = isEliminationMode ? preservedMatches.length : matches.length
+        const idx = isEliminationMode ? preservedIndex : currentIndex
+        return total ? `Match ${idx + 1} of ${total}` : ''
+      })()
+    },
+    { stage: 'rankings', label: 'Rankings', detail: rankingsComplete ? `${rankings.length} teams ranked` : 'Not loaded yet' },
+    {
+      stage: 'elims',
+      label: 'Elimination Matches',
+      detail: eliminationMatches.length
+        ? `Match ${eliminationCurrentIndex + 1} of ${eliminationMatches.length}`
+        : canGoToElims ? 'Ready' : 'Needs rankings',
+      disabled: !canGoToElims
+    },
+    { stage: 'finals', label: 'Finals', detail: currentStage === 'finals' && finalsInActiveMode ? 'In progress' : 'Set up manually' }
+  ]
+  const currentStageIdx = timeline.findIndex(t => t.stage === currentStage)
+
   return (
-    <div className="display-container">
+    <div className={`display-container ${isScoring ? `has-sidebar ${sidebarCollapsed ? 'sidebar-collapsed' : ''}` : ''}`}>
+      {isScoring && (
+        <nav className="event-sidebar" aria-label="Event timeline">
+          <button
+            className="sidebar-toggle"
+            onClick={() => {
+              setSidebarCollapsed(c => { storage.set('sidebarCollapsed', c ? '0' : '1'); return !c })
+            }}
+            title={sidebarCollapsed ? 'Expand timeline' : 'Collapse timeline'}
+          >
+            {sidebarCollapsed ? '»' : '«'}
+          </button>
+          {!sidebarCollapsed && <div className="sidebar-title">Event Timeline</div>}
+          <ol className="timeline">
+            {timeline.map((t, i) => (
+              <li
+                key={t.stage}
+                className={`timeline-item ${i < currentStageIdx ? 'done' : ''} ${i === currentStageIdx ? 'current' : ''} ${t.disabled ? 'disabled' : ''}`}
+              >
+                <button
+                  onClick={() => goToStage(t.stage)}
+                  disabled={t.disabled || i === currentStageIdx}
+                  title={t.disabled ? `${t.label}: load rankings first` : `${t.label}${t.detail ? ` · ${t.detail}` : ''}`}
+                >
+                  <span className="timeline-dot" />
+                  {!sidebarCollapsed && (
+                    <span className="timeline-text">
+                      <span className="timeline-label">{t.label}</span>
+                      {t.detail && <span className="timeline-detail">{t.detail}</span>}
+                    </span>
+                  )}
+                </button>
+              </li>
+            ))}
+          </ol>
+          <button
+            className="sidebar-reset"
+            onClick={() => setShowResetConfirm(true)}
+            title="Reset: unload the event and return to setup"
+          >
+            {sidebarCollapsed ? '⟲' : '⟲ Reset'}
+          </button>
+        </nav>
+      )}
       {confettiParticles.length > 0 && (
         <div className="confetti-container">
           {confettiParticles.map((particle) => (
@@ -965,31 +1096,13 @@ function App() {
           </button>
         ) : !isEliminationMode ? (
           currentIndex === matches.length - 1 && matches.length > 0 ? (
-            <>
-              <div className="button-group">
-                <button onClick={handleSetEliminationMode} className="elimination-button secondary-button">
-                  Go To Eliminations
-                </button>
-                <button onClick={() => { setMatches([]); setCurrentIndex(0); }} className="back-button secondary-button">
-                  Back to Setup
-                </button>
-              </div>
-            </>
+            <button onClick={handleSetEliminationMode} className="elimination-button secondary-button">
+              Go To Eliminations
+            </button>
           ) : (
-            <>
-              <button onClick={cycleMatches} className="cycle-button">
-                Next Match
-              </button>
-              <div className="button-divider"></div>
-              <div className="button-group">
-                <button onClick={handleSetEliminationMode} className="elimination-button secondary-button">
-                  Skip to Eliminations
-                </button>
-                <button onClick={() => { setMatches([]); setCurrentIndex(0); }} className="back-button secondary-button">
-                  Back to Setup
-                </button>
-              </div>
-            </>
+            <button onClick={cycleMatches} className="cycle-button">
+              Next Match
+            </button>
           )
         ) : eliminationPhase === 'setup' ? (
           <>
@@ -1014,52 +1127,23 @@ function App() {
                 Please fill in all {rankings.length} teams in the rankings table ({rankings.filter(r => (r.teamName && r.teamName.trim() !== '') || (r.teamNumber && r.teamNumber.trim() !== '')).length}/{rankings.length} completed)
               </div>
             )}
-            <div className="button-divider"></div>
-            <div className="button-group">
-              <button onClick={() => { setEliminationPhase('finals'); setFinalsCurrentIndex(0); setFinalsInActiveMode(false); }} className="elimination-button secondary-button">
-                Skip to Finals
-              </button>
-              <button onClick={handleExitEliminationMode} className="back-button secondary-button">
-                Back to Prelims
-              </button>
-            </div>
           </>
         ) : eliminationPhase === 'finals' ? (
           <>
             <button onClick={handleFinalsStartMatch} className="cycle-button">
               {finalsInActiveMode ? 'Next Match' : 'Start Match'}
             </button>
-            <div className="button-divider"></div>
-            <button onClick={() => { setEliminationPhase('matches'); setFinalsCurrentIndex(0); setFinalsInActiveMode(false); }} className="back-button secondary-button">
-              Back to Elims
-            </button>
           </>
         ) : (
           <>
             {eliminationCurrentIndex === eliminationMatches.length - 1 ? (
-              <div className="button-group">
-                <button onClick={handleNextEliminationMatch} className="elimination-button secondary-button">
-                  Go To Finals
-                </button>
-                <button onClick={() => { setEliminationPhase('setup'); setEliminationCurrentIndex(0); }} className="back-button secondary-button">
-                  Back To Rankings
-                </button>
-              </div>
+              <button onClick={handleNextEliminationMatch} className="elimination-button secondary-button">
+                Go To Finals
+              </button>
             ) : (
-              <>
-                <button onClick={handleNextEliminationMatch} className="cycle-button">
-                  Next Match
-                </button>
-                <div className="button-divider"></div>
-                <div className="button-group">
-                  <button onClick={() => { setEliminationPhase('finals'); setFinalsCurrentIndex(0); }} className="elimination-button secondary-button">
-                    Skip to Finals
-                  </button>
-                  <button onClick={() => { setEliminationPhase('setup'); setEliminationCurrentIndex(0); }} className="back-button secondary-button">
-                    Back To Rankings
-                  </button>
-                </div>
-              </>
+              <button onClick={handleNextEliminationMatch} className="cycle-button">
+                Next Match
+              </button>
             )}
           </>
         )}
@@ -1547,6 +1631,25 @@ function App() {
         )}
       </div>
 
+      {showResetConfirm && (
+        <div className="modal-backdrop" onClick={() => setShowResetConfirm(false)}>
+          <div className="modal-dialog" onClick={(e) => e.stopPropagation()} role="alertdialog" aria-modal="true">
+            <h2>Reset the event?</h2>
+            <p>
+              This unloads the match schedule, team list, rankings, elimination and finals matches, and returns to
+              the setup page. Press Start again to reload everything from Nexus.
+            </p>
+            <div className="modal-actions">
+              <button className="back-button secondary-button" onClick={() => setShowResetConfirm(false)}>
+                Cancel
+              </button>
+              <button className="sidebar-reset-confirm" onClick={handleResetEvent}>
+                Reset
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
       {showHowTo && <HowToDialog onClose={() => setShowHowTo(false)} />}
     </div>
   )

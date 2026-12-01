@@ -1,22 +1,10 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useState, type ReactNode } from 'react'
 
 type HowToDialogProps = {
   onClose: () => void
 }
 
 /* ---------- Small animated illustrations (pure CSS, see .howto-* in App.css) ---------- */
-
-function StartVisual() {
-  return (
-    <div className="howto-visual">
-      <div className="howto-mock-input">
-        <span className="howto-typing">/region/massachusetts/event/melrose</span>
-      </div>
-      <div className="howto-mock-select">Display Matches ▾</div>
-      <div className="howto-mock-button howto-press">Start</div>
-    </div>
-  )
-}
 
 function RolesVisual() {
   return (
@@ -47,6 +35,18 @@ function RolesVisual() {
   )
 }
 
+function StartVisual() {
+  return (
+    <div className="howto-visual">
+      <div className="howto-mock-input">
+        <span className="howto-typing">/region/massachusetts/event/melrose</span>
+      </div>
+      <div className="howto-mock-select">Display Matches ▾</div>
+      <div className="howto-mock-button howto-press">Start</div>
+    </div>
+  )
+}
+
 function MatchesVisual() {
   const [match, setMatch] = useState(1)
   useEffect(() => {
@@ -63,6 +63,28 @@ function MatchesVisual() {
             <div className="howto-table-match">Match #{match}</div>
           </div>
         ))}
+      </div>
+    </div>
+  )
+}
+
+function SidebarVisual() {
+  const stages = ['Setup', 'Qualifying Matches', 'Rankings', 'Elimination Matches', 'Finals']
+  const [current, setCurrent] = useState(1)
+  useEffect(() => {
+    const id = setInterval(() => setCurrent(c => (c % (stages.length - 1)) + 1), 1500)
+    return () => clearInterval(id)
+  }, [stages.length])
+  return (
+    <div className="howto-visual">
+      <div className="howto-mock-sidebar">
+        {stages.map((s, i) => (
+          <div key={s} className={`howto-mock-stage ${i < current ? 'done' : ''} ${i === current ? 'current' : ''}`}>
+            <span className="howto-mock-stage-dot" />
+            {s}
+          </div>
+        ))}
+        <div className="howto-mock-reset">⟲ Reset</div>
       </div>
     </div>
   )
@@ -115,53 +137,73 @@ function SyncVisual() {
   )
 }
 
-function StatusVisual() {
+function KeysVisual() {
   return (
     <div className="howto-visual">
-      <div className="howto-mock-screen">
-        <div className="howto-mock-readout">
-          <span className="howto-dot" /> Synced to Scoring Table
-          <br />Nexus · pulled 9:01 AM
-        </div>
-      </div>
-      <div className="howto-keys">
-        <span><kbd>Esc</kbd> this guide</span>
-        <span><kbd>Space</kbd> a fun surprise :)</span>
+      <div className="howto-keys howto-keys-big">
+        <span><kbd className="howto-press-loop">Esc</kbd> this guide</span>
+        <span><kbd>Space</kbd> confetti 🎉</span>
       </div>
     </div>
   )
 }
 
-const STEPS = [
-  {
+/* ---------- Steps, in the order an event happens ---------- */
+
+const STEPS: { title: string; visual: ReactNode; text: ReactNode }[] = [
+    {
     title: 'Start the event',
     visual: <StartVisual />,
-    text: "Enter the event's Nexus path (the part after fll.nexus in its URL), pick a User Type, and press Start. Teams and the match schedule load from Nexus."
+    text: <>
+      Enter the event's Nexus path (the part after fll.nexus in its URL), choose a User Type, and press Start.
+      Teams and the match schedule load from Nexus. <b>Ranking Display</b> gets a link to the leaderboard instead.
+    </>
   },
   {
     title: 'Pick a User Type',
     visual: <RolesVisual />,
-    text: 'One Scoring Table runs the matches. Every Display Matches screen follows it automatically. Ranking Display opens the live Nexus leaderboard.'
+    text: <>
+      <b>Scoring Table</b>: the one computer that runs the matches.<br /><b>Display Matches</b>: pit and audience
+      screens that follow the Scoring Table.<br /><b>Ranking Display</b>: opens the live Nexus leaderboard.
+    </>
   },
   {
     title: 'Run the matches',
     visual: <MatchesVisual />,
-    text: 'Scoring Table: press Next Match, or type a number in Current Match. All Display Matches screens update within a second or two.'
+    text: <>
+      <b>Scoring Table</b>: press Next Match, or type a number in Current Match.<br />Every <b>Display Matches</b> screen
+      updates within a second or two.
+    </>
+  },
+  {
+    title: 'Event timeline',
+    visual: <SidebarVisual />,
+    text: <>
+      <b>Scoring Table</b> only: the sidebar shows every stage of the event. Click a stage to jump to it; « collapses
+      the sidebar. Reset (at the bottom) unloads everything and returns to setup.
+    </>
   },
   {
     title: 'Playoffs',
     visual: <PlayoffsVisual />,
-    text: 'Press Go To Eliminations and rankings are pulled from Nexus. Reload once final scores are in, then press Start Elimination Matches. Meanwhile, Display Matches screens show a waiting page while the Scoring Table verifies the rankings.'
+    text: <>
+      <b>Scoring Table</b> only: Go To Eliminations pulls rankings from Nexus. Reload once the final scores are in, then
+      press Start Elimination Matches.<br /><b>Display Matches</b> screens show a waiting page until then.
+    </>
   },
   {
-    title: 'When the Scoring Table goes quiet',
+    title: 'Status bar',
     visual: <SyncVisual />,
-    text: "Display Matches screens follow the Scoring Table (green). If they lose the connection (red) or hear nothing for 15 minutes (yellow), they pick the current match by the schedule's posted times. If Nexus doesn't list the time between matches, set Match spacing (minutes from one match start to the next) in the status bar."
+    text: <>
+      Green means following the Scoring Table heartbeat is broadcasting or recieved. Yellow (nothing for 15 min) or red (not
+      connected) means the screen picks the match by the schedule's times; Set Match spacing to automatically increment the 
+      matches after a set number of minutes.
+    </>
   },
   {
-    title: 'Status & shortcuts',
-    visual: <StatusVisual />,
-    text: "The bottom-right corner shows whether a screen follows the Scoring Table or the schedule's times, and when Nexus data was pulled."
+    title: 'Shortcuts',
+    visual: <KeysVisual />,
+    text: <>Press Esc on any screen to open or close this guide. Press Space for a fun surprise :)</>
   }
 ]
 
