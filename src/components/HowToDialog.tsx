@@ -23,7 +23,7 @@ function RolesVisual() {
             <div key={i} className="howto-device howto-screen" style={{ animationDelay: `${0.4 + i * 0.25}s` }}>📺</div>
           ))}
         </div>
-        <span>Display Matches</span>
+        <span>Match Display</span>
         <small>follow along</small>
       </div>
       <div className="howto-role howto-role-sep">
@@ -41,7 +41,7 @@ function StartVisual() {
       <div className="howto-mock-input">
         <span className="howto-typing">/region/massachusetts/event/melrose</span>
       </div>
-      <div className="howto-mock-select">Display Matches ▾</div>
+      <div className="howto-mock-select">Match Display ▾</div>
       <div className="howto-mock-button howto-press">Start</div>
     </div>
   )
@@ -163,7 +163,7 @@ const STEPS: { title: string; visual: ReactNode; text: ReactNode }[] = [
     title: 'Pick a User Type',
     visual: <RolesVisual />,
     text: <>
-      <b>Scoring Table</b>: the one computer that runs the matches.<br /><b>Display Matches</b>: pit and audience
+      <b>Scoring Table</b>: the one computer that runs the matches.<br /><b>Match Display</b>: pit and audience
       screens that follow the Scoring Table.<br /><b>Ranking Display</b>: opens the live Nexus leaderboard.
     </>
   },
@@ -171,7 +171,7 @@ const STEPS: { title: string; visual: ReactNode; text: ReactNode }[] = [
     title: 'Run the matches',
     visual: <MatchesVisual />,
     text: <>
-      <b>Scoring Table</b>: press Next Match, or type a number in Current Match.<br />Every <b>Display Matches</b> screen
+      <b>Scoring Table</b>: press Next Match, or type a number in Current Match.<br />Every <b>Match Display</b> screen
       updates within a second or two.
     </>
   },
@@ -188,7 +188,7 @@ const STEPS: { title: string; visual: ReactNode; text: ReactNode }[] = [
     visual: <PlayoffsVisual />,
     text: <>
       <b>Scoring Table</b> only: Go To Eliminations pulls rankings from Nexus. Reload once the final scores are in, then
-      press Start Elimination Matches.<br /><b>Display Matches</b> screens show a waiting page until then.
+      press Start Elimination Matches.<br /><b>Match Display</b> screens show a waiting page until then.
     </>
   },
   {

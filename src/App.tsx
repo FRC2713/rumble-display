@@ -2,6 +2,7 @@ import { useState, useEffect, useRef, useCallback, useMemo } from 'react'
 import './App.css'
 import {
   AnimationScheduler,
+  PausableTimeout,
   TableSpinAnimation,
   OnDeckJiggleAnimation,
   ConfettiAnimation,
@@ -12,6 +13,7 @@ import { TeamLoader } from './services/TeamLoader'
 import { EliminationMatchGenerator } from './services/EliminationMatchGenerator'
 import { RankingsTable, type TeamRanking } from './components/RankingsTable'
 import { HowToDialog } from './components/HowToDialog'
+import { TypedText } from './components/TypedText'
 import {
   NexusLoader,
   parseEventPath,
@@ -24,7 +26,7 @@ import {
 } from './services/NexusLoader'
 import { topicFor, publishState, subscribeState, type SyncState, type CompactMatch } from './services/SyncService'
 
-type UserType = 'schedule' | 'ranking' | 'scoring'
+type UserType = 'match' | 'ranking' | 'scoring'
 
 const storage = {
   get: (k: string): string | null => { try { return localStorage.getItem(k) } catch { return null } },
@@ -85,7 +87,24 @@ function App() {
   const [isLoading, setIsLoading] = useState<boolean>(false)
   const [loadError, setLoadError] = useState<string | null>(null)
   const [teamNames, setTeamNames] = useState<Map<string, string>>(new Map())
-  const [useTeamNames, setUseTeamNames] = useState<boolean>(true)
+  // Team label mode: 'both' shows names, switching to numbers for bothNumbersSeconds every bothNamesSeconds
+  const [teamLabelMode, setTeamLabelMode] = useState<'both' | 'names' | 'numbers'>('both')
+  const [bothNamesSeconds, setBothNamesSeconds] = useState<number>(60)
+  const [bothNumbersSeconds, setBothNumbersSeconds] = useState<number>(12)
+  const [bothShowingNumbers, setBothShowingNumbers] = useState<boolean>(false)
+  const [labelSwitchSeconds, setLabelSwitchSeconds] = useState<number>(0.5)
+  // Keep the table spin and the names/numbers typing from overlapping:
+  // each one's timer is paused while the other animation is running.
+  const [isTyping, setIsTyping] = useState<boolean>(false)
+  const isTypingRef = useRef(false)
+  const typingEndsAtRef = useRef(0)
+  const typingTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
+  const isSpinningRef = useRef(false)
+  const spinBusyUntilRef = useRef(0)
+  const spinSchedulerRef = useRef<AnimationScheduler | null>(null)
+  const bothTimerRef = useRef<PausableTimeout | null>(null)
+  const prevUseTeamNamesRef = useRef<boolean | null>(null)
+  const useTeamNames = teamLabelMode === 'names' || (teamLabelMode === 'both' && !bothShowingNumbers)
   const [isEliminationMode, setIsEliminationMode] = useState<boolean>(false)
   const [eliminationPhase, setEliminationPhase] = useState<'setup' | 'matches' | 'finals'>('setup')
   const [rankings, setRankings] = useState<TeamRanking[]>(emptyRankings)
@@ -104,7 +123,10 @@ function App() {
 
   // ======= Nexus / User Type / Sync state =======
   const [eventPathInput, setEventPathInput] = useState<string>(() => storage.get('eventPath') || '/region/massachusetts/event/melrose')
-  const [userType, setUserType] = useState<UserType>(() => (storage.get('userType') as UserType) || 'schedule')
+  const [userType, setUserType] = useState<UserType>(() => {
+    const saved = storage.get('userType')
+    return saved === 'ranking' || saved === 'scoring' ? saved : 'match' // 'schedule' was the old name
+  })
   const [eventKey, setEventKey] = useState<EventKey | null>(null)
   const [nexusSessions, setNexusSessions] = useState<NexusSession[]>([])
   const [nexusCycleMs, setNexusCycleMs] = useState<number | null>(null)
@@ -124,12 +146,12 @@ function App() {
   const qualsRef = useRef<Match[]>([])
   const lastRemoteKeyRef = useRef<string | null>(null)
 
-  const isDisplay = userType === 'schedule'
+  const isDisplay = userType === 'match'
   const isScoring = userType === 'scoring'
   const syncTopic = eventKey ? topicFor(eventKey.region, eventKey.event) : null
   const effectiveCycleMs = nexusCycleMs ?? manualCycleMin * 60000
 
-  // Display Matches sync health: green = update from the Scoring Table in the last 15 min,
+  // Match Display sync health: green = update from the Scoring Table in the last 15 min,
   // yellow = connected but nothing recent ("Waiting for Scoring Table"), red = not connected.
   // In yellow/red the display follows the schedule's posted times instead.
   const SYNC_STALE_MS = 15 * 60 * 1000
@@ -483,7 +505,7 @@ function App() {
     }
   }, [currentIndex, eliminationCurrentIndex, finalsCurrentIndex, isEliminationMode, eliminationPhase])
 
-  // ======= Scoring Table -> Schedule Display Sync =======
+  // ======= Scoring Table -> Match Display Sync =======
   // Remember the prelim schedule so a display can return to it when the scoring table leaves eliminations
   useEffect(() => {
     if (!isEliminationMode && matches.length > 0) qualsRef.current = matches
@@ -530,7 +552,7 @@ function App() {
     setTimeout(() => setIsPulsing(false), pulseDuration * 1000)
   }, [pulseEnabled, pulseDuration])
 
-  // Schedule Display: mirror the scoring table's state
+  // Match Display: mirror the scoring table's state
   const applyRemoteState = useCallback((s: SyncState) => {
     setLastRemoteAt(Date.now())
     const key = `${s.phase}:${s.qualIndex}:${s.elimIndex}:${s.finalsIndex}:${s.finalsActive}`
@@ -586,7 +608,7 @@ function App() {
     return matches.map(m => parseTimeOfDay(m.time))
   }, [nexusSessions, effectiveCycleMs, matches])
 
-  // Display Matches with no recent data from the scoring table: follow the posted schedule times (time of day only)
+  // Match Display with no recent data from the scoring table: follow the posted schedule times (time of day only)
   useEffect(() => {
     if (!isDisplay || !sessionStarted || syncFresh || isEliminationMode || matches.length === 0) return
     if (scheduleMinutes.every(m => m === undefined)) return
@@ -599,6 +621,65 @@ function App() {
       triggerPulse()
     }
   }, [isDisplay, sessionStarted, syncFresh, isEliminationMode, matches.length, scheduleMinutes, now, currentIndex, triggerPulse])
+
+  // ======= Names/Numbers "Both" cycle =======
+  useEffect(() => {
+    if (teamLabelMode !== 'both') return
+    const schedule = (fn: () => void, ms: number) => {
+      bothTimerRef.current?.clear()
+      // Start paused if a table spin is running; it resumes when the spin ends
+      bothTimerRef.current = new PausableTimeout(fn, ms, isSpinningRef.current)
+    }
+    // If a spin started in the same instant, wait for it to finish before flipping
+    const whenNoSpin = (flip: () => void) => () => {
+      const wait = spinBusyUntilRef.current - Date.now()
+      if (wait > 0) schedule(whenNoSpin(flip), wait + 50)
+      else flip()
+    }
+    const showNames = () => {
+      setBothShowingNumbers(false)
+      schedule(whenNoSpin(showNumbers), bothNamesSeconds * 1000)
+    }
+    const showNumbers = () => {
+      setBothShowingNumbers(true)
+      schedule(whenNoSpin(showNames), bothNumbersSeconds * 1000)
+    }
+    showNames()
+    return () => {
+      bothTimerRef.current?.clear()
+      bothTimerRef.current = null
+    }
+  }, [teamLabelMode, bothNamesSeconds, bothNumbersSeconds])
+
+  // Typing animation runs for labelSwitchSeconds whenever names <-> numbers flips
+  useEffect(() => {
+    const isFirstRun = prevUseTeamNamesRef.current === null
+    if (prevUseTeamNamesRef.current === useTeamNames) return
+    prevUseTeamNamesRef.current = useTeamNames
+    if (isFirstRun) return
+    const ms = labelSwitchSeconds * 1000
+    if (ms <= 0) return
+    typingEndsAtRef.current = Date.now() + ms
+    isTypingRef.current = true
+    setIsTyping(true)
+    clearTimeout(typingTimerRef.current)
+    typingTimerRef.current = setTimeout(() => {
+      isTypingRef.current = false
+      setIsTyping(false)
+    }, ms)
+  }, [useTeamNames, labelSwitchSeconds])
+
+  // Table spin timer pauses while typing; the "Both" timer pauses while tables spin
+  const isSpinning = spinningTableIndex !== -1
+  useEffect(() => {
+    if (isTyping) spinSchedulerRef.current?.pause()
+    else spinSchedulerRef.current?.resume()
+  }, [isTyping])
+  useEffect(() => {
+    isSpinningRef.current = isSpinning
+    if (isSpinning) bothTimerRef.current?.pause()
+    else bothTimerRef.current?.resume()
+  }, [isSpinning])
 
   // ======= How-To (Esc) =======
   useEffect(() => {
@@ -682,10 +763,31 @@ function App() {
       hiddenTables
     )
 
-    const scheduler = new AnimationScheduler(spinAnimation, tableSpinInterval, tableSpinEnabled)
-    scheduler.start()
+    let deferred: ReturnType<typeof setTimeout> | undefined
+    const runSpin = () => {
+      // If typing started in the same instant, spin right after it finishes
+      const wait = typingEndsAtRef.current - Date.now()
+      if (wait > 0) {
+        deferred = setTimeout(runSpin, wait + 50)
+        return
+      }
+      const visibleTables = 3 - hiddenTables.size
+      if (!isPulsing && visibleTables > 0) {
+        spinBusyUntilRef.current = Date.now() + (visibleTables - 1) * 800 + 1000 // matches TableSpinAnimation timing
+      }
+      spinAnimation()
+    }
 
-    return () => scheduler.stop()
+    const scheduler = new AnimationScheduler(runSpin, tableSpinInterval, tableSpinEnabled)
+    if (isTypingRef.current) scheduler.pause() // start paused; resumes when typing ends
+    scheduler.start()
+    spinSchedulerRef.current = scheduler
+
+    return () => {
+      scheduler.stop()
+      clearTimeout(deferred)
+      if (spinSchedulerRef.current === scheduler) spinSchedulerRef.current = null
+    }
   }, [matches.length, eliminationMatches.length, finalsMatches.length, tableSpinInterval, currentIndex, eliminationCurrentIndex, finalsCurrentIndex, isPulsing, tableSpinEnabled, isEliminationMode, eliminationPhase, hiddenTables])
 
   // ======= On-Deck Animations =======
@@ -752,7 +854,7 @@ function App() {
               {now >= EVENT_NOTICE_FROM && now < EVENT_SETUP_START && (
                 <div className="event-eve-notice">
                   <b>Heads up: the event is tomorrow.</b> The Scoring Table can only send a limited number of
-                  match updates to the Display Matches screens in a 24-hour period, and testing today may count
+                  match updates to the Match Display screens in a 24-hour period, and testing today may count
                   toward tomorrow's limit. Please keep test runs short, and avoid running a Scoring Table you don't need.
                 </div>
               )}
@@ -764,7 +866,7 @@ function App() {
                   <div className="start-event-form">
                     <label
                       className="start-event-field has-tooltip"
-                      data-tooltip="The event's address on fll.nexus, after the domain. Open your event on fll.nexus and copy the part of the URL that looks like /region/massachusetts/event/melrose (a full fll.nexus link works too)."
+                      data-tooltip="Open your event on fll.nexus and copy the part of the URL that looks like /region/massachusetts/event/melrose (a full fll.nexus link works too)."
                     >
                       <span>Nexus Event</span>
                       <input
@@ -778,7 +880,7 @@ function App() {
                     </label>
                     <label
                       className="start-event-field has-tooltip"
-                      data-tooltip="What this screen is for."
+                      data-tooltip="Choose what this instance of the display is for."
                     >
                       <span>User Type</span>
                       <select
@@ -786,7 +888,7 @@ function App() {
                         onChange={(e) => { setUserType(e.target.value as UserType); storage.set('userType', e.target.value) }}
                         className="config-input"
                       >
-                        <option value="schedule">Display Matches</option>
+                        <option value="match">Match Display</option>
                         <option value="ranking">Ranking Display</option>
                         <option value="scoring">Scoring Table*</option>
                       </select>
@@ -847,7 +949,8 @@ function App() {
                     id="table-spin"
                     type="range"
                     min="10"
-                    max="600"
+                    max="100"
+                    step="5"
                     value={tableSpinInterval}
                     onChange={(e) => setTableSpinInterval(parseInt(e.target.value))}
                     className="config-slider"
@@ -878,7 +981,8 @@ function App() {
                     id="ondeck-jiggle"
                     type="range"
                     min="10"
-                    max="600"
+                    max="100"
+                    step="5"
                     value={onDeckJiggleInterval}
                     onChange={(e) => setOnDeckJiggleInterval(parseInt(e.target.value))}
                     className="config-slider"
@@ -920,6 +1024,64 @@ function App() {
                   />
                   <span className="checkbox-label">Enable</span>
                 </label>
+              </div>
+            </div>
+
+            <div className="config-row-3">
+              <div className="config-group">
+                <label htmlFor="both-names">Duration for Team Name: {bothNamesSeconds}s</label>
+                <div className="slider-container">
+                  <span className="slider-label">5s</span>
+                  <input
+                    id="both-names"
+                    type="range"
+                    min="5"
+                    max="120"
+                    step="5"
+                    value={bothNamesSeconds}
+                    onChange={(e) => setBothNamesSeconds(parseInt(e.target.value))}
+                    className="config-slider"
+                  />
+                  <span className="slider-label">120s</span>
+                </div>
+              </div>
+
+              <div className="config-group">
+                <label htmlFor="both-numbers">Duration for Team Number: {bothNumbersSeconds}s</label>
+                <div className="slider-container">
+                  <span className="slider-label">1s</span>
+                  <input
+                    id="both-numbers"
+                    type="range"
+                    min="1"
+                    max="30"
+                    step="1"
+                    value={bothNumbersSeconds}
+                    onChange={(e) => setBothNumbersSeconds(parseInt(e.target.value))}
+                    className="config-slider"
+                  />
+                  <span className="slider-label">30s</span>
+                </div>
+              </div>
+
+              <div className="config-group">
+                <label htmlFor="label-switch">
+                  Team Name/number Animation Duration: {labelSwitchSeconds === 0 ? 'off' : `${labelSwitchSeconds}s`}
+                </label>
+                <div className="slider-container">
+                  <span className="slider-label">Off</span>
+                  <input
+                    id="label-switch"
+                    type="range"
+                    min="0"
+                    max="5"
+                    step="0.5"
+                    value={labelSwitchSeconds}
+                    onChange={(e) => setLabelSwitchSeconds(parseFloat(e.target.value))}
+                    className="config-slider"
+                  />
+                  <span className="slider-label">5s</span>
+                </div>
               </div>
             </div>
                     </div>
@@ -990,7 +1152,7 @@ function App() {
               </p>
               <br />
               <p>
-                To follow along with the match progression, choose <b>Display Matches</b> instead.
+                To follow along with the match progression, choose <b>Match Display</b> instead.
               </p>
               <div className="modal-actions">
                 <button className="back-button secondary-button" onClick={() => setShowScoringWarning(false)}>
@@ -1099,7 +1261,7 @@ function App() {
       )}
       <div className="controls">
         {isDisplay ? (
-          // Schedule Display follows the Scoring Table; it never sets the match or event stage
+          // Match Display follows the Scoring Table; it never sets the match or event stage
           <button onClick={handleBackToSetup} className="back-button secondary-button">
             Back to Setup
           </button>
@@ -1160,17 +1322,24 @@ function App() {
           New Matches: Begin Setup
         </div>
         <div className="control-group rocker-switch-group">
-          <label className="rocker-switch">
-            <input
-              type="checkbox"
-              checked={useTeamNames}
-              onChange={(e) => setUseTeamNames(e.target.checked)}
-            />
+          {/* Click cycles Both -> Names -> Numbers */}
+          <button
+            type="button"
+            className={`rocker-switch rocker-mode-${teamLabelMode}`}
+            onClick={(e) => {
+              setTeamLabelMode(m => (m === 'both' ? 'names' : m === 'names' ? 'numbers' : 'both'))
+              e.currentTarget.blur() // so Space (confetti) doesn't also flip the toggle
+            }}
+            title={teamLabelMode === 'both'
+              ? `Both: names, switching to numbers for ${bothNumbersSeconds}s every ${bothNamesSeconds}s`
+              : teamLabelMode === 'names' ? 'Names' : 'Numbers'}
+          >
             <span className="rocker-slider">
               <span className="rocker-label rocker-label-left">Numbers</span>
+              <span className="rocker-divider">|</span>
               <span className="rocker-label rocker-label-right">Names</span>
             </span>
-          </label>
+          </button>
         </div>
         {/* Hide Current Match input in Finals mode */}
         {!(isEliminationMode && eliminationPhase === 'finals') && !(isDisplay && isEliminationMode && eliminationPhase === 'setup') && (
@@ -1301,7 +1470,7 @@ function App() {
                       </select>
                     </div>
                   ) : (
-                    <div className="team-name" data-label={isEliminationMode && eliminationPhase === 'matches' && displayMatch.r1Rank ? `#${displayMatch.r1Rank}` : "R1"}>{getTeamDisplay(displayMatch.r1)}</div>
+                    <div className="team-name" data-label={isEliminationMode && eliminationPhase === 'matches' && displayMatch.r1Rank ? `#${displayMatch.r1Rank}` : "R1"}><TypedText text={getTeamDisplay(displayMatch.r1)} modeKey={useTeamNames} durationMs={labelSwitchSeconds * 1000} /></div>
                   )}
                 </div>
                 <div className="team team-red team-2">
@@ -1322,7 +1491,7 @@ function App() {
                       </select>
                     </div>
                   ) : (
-                    <div className="team-name" data-label={isEliminationMode && eliminationPhase === 'matches' && displayMatch.r2Rank ? `#${displayMatch.r2Rank}` : "R2"}>{getTeamDisplay(displayMatch.r2)}</div>
+                    <div className="team-name" data-label={isEliminationMode && eliminationPhase === 'matches' && displayMatch.r2Rank ? `#${displayMatch.r2Rank}` : "R2"}><TypedText text={getTeamDisplay(displayMatch.r2)} modeKey={useTeamNames} durationMs={labelSwitchSeconds * 1000} /></div>
                   )}
                 </div>
               </div>
@@ -1384,7 +1553,7 @@ function App() {
                       </select>
                     </div>
                   ) : (
-                    <div className="team-name" data-label={isEliminationMode && eliminationPhase === 'matches' && displayMatch.g1Rank ? `#${displayMatch.g1Rank}` : "G1"}>{getTeamDisplay(displayMatch.g1)}</div>
+                    <div className="team-name" data-label={isEliminationMode && eliminationPhase === 'matches' && displayMatch.g1Rank ? `#${displayMatch.g1Rank}` : "G1"}><TypedText text={getTeamDisplay(displayMatch.g1)} modeKey={useTeamNames} durationMs={labelSwitchSeconds * 1000} /></div>
                   )}
                 </div>
                 <div className="team team-green team-2">
@@ -1405,7 +1574,7 @@ function App() {
                       </select>
                     </div>
                   ) : (
-                    <div className="team-name" data-label={isEliminationMode && eliminationPhase === 'matches' && displayMatch.g2Rank ? `#${displayMatch.g2Rank}` : "G2"}>{getTeamDisplay(displayMatch.g2)}</div>
+                    <div className="team-name" data-label={isEliminationMode && eliminationPhase === 'matches' && displayMatch.g2Rank ? `#${displayMatch.g2Rank}` : "G2"}><TypedText text={getTeamDisplay(displayMatch.g2)} modeKey={useTeamNames} durationMs={labelSwitchSeconds * 1000} /></div>
                   )}
                 </div>
               </div>
@@ -1467,7 +1636,7 @@ function App() {
                       </select>
                     </div>
                   ) : (
-                    <div className="team-name" data-label={isEliminationMode && eliminationPhase === 'matches' && displayMatch.b1Rank ? `#${displayMatch.b1Rank}` : "B1"}>{getTeamDisplay(displayMatch.b1)}</div>
+                    <div className="team-name" data-label={isEliminationMode && eliminationPhase === 'matches' && displayMatch.b1Rank ? `#${displayMatch.b1Rank}` : "B1"}><TypedText text={getTeamDisplay(displayMatch.b1)} modeKey={useTeamNames} durationMs={labelSwitchSeconds * 1000} /></div>
                   )}
                 </div>
                 <div className="team team-blue team-2">
@@ -1488,7 +1657,7 @@ function App() {
                       </select>
                     </div>
                   ) : (
-                    <div className="team-name" data-label={isEliminationMode && eliminationPhase === 'matches' && displayMatch.b2Rank ? `#${displayMatch.b2Rank}` : "B2"}>{getTeamDisplay(displayMatch.b2)}</div>
+                    <div className="team-name" data-label={isEliminationMode && eliminationPhase === 'matches' && displayMatch.b2Rank ? `#${displayMatch.b2Rank}` : "B2"}><TypedText text={getTeamDisplay(displayMatch.b2)} modeKey={useTeamNames} durationMs={labelSwitchSeconds * 1000} /></div>
                   )}
                 </div>
               </div>
@@ -1534,27 +1703,27 @@ function App() {
                     </div>
                     <div className="team-inline team-inline-red team-inline-1">
                       <span className="team-label-small">R1:</span>
-                      <span className="team-name-small">{getTeamDisplay(match.r1)}</span>
+                      <span className="team-name-small"><TypedText text={getTeamDisplay(match.r1)} modeKey={useTeamNames} durationMs={labelSwitchSeconds * 1000} /></span>
                     </div>
                     <div className="team-inline team-inline-red team-inline-2">
                       <span className="team-label-small">R2:</span>
-                      <span className="team-name-small">{getTeamDisplay(match.r2)}</span>
+                      <span className="team-name-small"><TypedText text={getTeamDisplay(match.r2)} modeKey={useTeamNames} durationMs={labelSwitchSeconds * 1000} /></span>
                     </div>
                     <div className="team-inline team-inline-green team-inline-1">
                       <span className="team-label-small">G1:</span>
-                      <span className="team-name-small">{getTeamDisplay(match.g1)}</span>
+                      <span className="team-name-small"><TypedText text={getTeamDisplay(match.g1)} modeKey={useTeamNames} durationMs={labelSwitchSeconds * 1000} /></span>
                     </div>
                     <div className="team-inline team-inline-green team-inline-2">
                       <span className="team-label-small">G2:</span>
-                      <span className="team-name-small">{getTeamDisplay(match.g2)}</span>
+                      <span className="team-name-small"><TypedText text={getTeamDisplay(match.g2)} modeKey={useTeamNames} durationMs={labelSwitchSeconds * 1000} /></span>
                     </div>
                     <div className="team-inline team-inline-blue team-inline-1">
                       <span className="team-label-small">B1:</span>
-                      <span className="team-name-small">{getTeamDisplay(match.b1)}</span>
+                      <span className="team-name-small"><TypedText text={getTeamDisplay(match.b1)} modeKey={useTeamNames} durationMs={labelSwitchSeconds * 1000} /></span>
                     </div>
                     <div className="team-inline team-inline-blue team-inline-2">
                       <span className="team-label-small">B2:</span>
-                      <span className="team-name-small">{getTeamDisplay(match.b2)}</span>
+                      <span className="team-name-small"><TypedText text={getTeamDisplay(match.b2)} modeKey={useTeamNames} durationMs={labelSwitchSeconds * 1000} /></span>
                     </div>
                   </div>
                 ))
@@ -1564,27 +1733,27 @@ function App() {
                     <div className="match-number-ondeck">Match #{match.number}:</div>
                     <div className="team-inline team-inline-red team-inline-1">
                       <span className="team-label-small">R1:</span>
-                      <span className="team-name-small">{getTeamDisplay(match.r1)}</span>
+                      <span className="team-name-small"><TypedText text={getTeamDisplay(match.r1)} modeKey={useTeamNames} durationMs={labelSwitchSeconds * 1000} /></span>
                     </div>
                     <div className="team-inline team-inline-red team-inline-2">
                       <span className="team-label-small">R2:</span>
-                      <span className="team-name-small">{getTeamDisplay(match.r2)}</span>
+                      <span className="team-name-small"><TypedText text={getTeamDisplay(match.r2)} modeKey={useTeamNames} durationMs={labelSwitchSeconds * 1000} /></span>
                     </div>
                     <div className="team-inline team-inline-green team-inline-1">
                       <span className="team-label-small">G1:</span>
-                      <span className="team-name-small">{getTeamDisplay(match.g1)}</span>
+                      <span className="team-name-small"><TypedText text={getTeamDisplay(match.g1)} modeKey={useTeamNames} durationMs={labelSwitchSeconds * 1000} /></span>
                     </div>
                     <div className="team-inline team-inline-green team-inline-2">
                       <span className="team-label-small">G2:</span>
-                      <span className="team-name-small">{getTeamDisplay(match.g2)}</span>
+                      <span className="team-name-small"><TypedText text={getTeamDisplay(match.g2)} modeKey={useTeamNames} durationMs={labelSwitchSeconds * 1000} /></span>
                     </div>
                     <div className="team-inline team-inline-blue team-inline-1">
                       <span className="team-label-small">B1:</span>
-                      <span className="team-name-small">{getTeamDisplay(match.b1)}</span>
+                      <span className="team-name-small"><TypedText text={getTeamDisplay(match.b1)} modeKey={useTeamNames} durationMs={labelSwitchSeconds * 1000} /></span>
                     </div>
                     <div className="team-inline team-inline-blue team-inline-2">
                       <span className="team-label-small">B2:</span>
-                      <span className="team-name-small">{getTeamDisplay(match.b2)}</span>
+                      <span className="team-name-small"><TypedText text={getTeamDisplay(match.b2)} modeKey={useTeamNames} durationMs={labelSwitchSeconds * 1000} /></span>
                     </div>
                   </div>
                 )))}
@@ -1625,7 +1794,7 @@ function App() {
             ? `Nexus · pulled ${new Date(nexusStatus.at).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}${nexusStatus.message ? ` · ${nexusStatus.message}` : ''}`
             : 'Nexus · not used'}
         </div>
-        {/* Display Matches following the schedule (yellow/red): minutes between match starts, if Nexus doesn't list it */}
+        {/* Match Display following the schedule (yellow/red): minutes between match starts, if Nexus doesn't list it */}
         {isDisplay && displaySyncState !== 'good' && nexusCycleMs === null && (
           <div className="status-item">
             <label>

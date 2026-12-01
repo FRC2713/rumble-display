@@ -15,7 +15,7 @@ the cycle time `(duration + resetDuration) / ceil(count / maxConcurrentCount)` f
 
 ## SyncService
 
-Scoring Table → Display Matches sync over [ntfy.sh](https://ntfy.sh) (free, no account).
+Scoring Table → Match Display sync over [ntfy.sh](https://ntfy.sh) (free, no account).
 
 - The Scoring Table POSTs a small JSON state (~1 KB max) only when something displays show changes,
   debounced 1 s, plus a heartbeat every 8 min of inactivity.

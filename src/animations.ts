@@ -1,5 +1,49 @@
+/** A setTimeout whose countdown can be paused and resumed (keeps the remaining time). */
+export class PausableTimeout {
+  private id: ReturnType<typeof setTimeout> | null = null
+  private remaining: number
+  private startedAt = 0
+  private paused = false
+  private fn: () => void
+
+  constructor(fn: () => void, ms: number, startPaused = false) {
+    this.fn = fn
+    this.remaining = ms
+    if (startPaused) this.paused = true
+    else this.run()
+  }
+
+  private run() {
+    this.startedAt = Date.now()
+    this.id = setTimeout(() => {
+      this.id = null
+      this.fn()
+    }, Math.max(0, this.remaining))
+  }
+
+  pause() {
+    if (this.paused || this.id === null) return
+    clearTimeout(this.id)
+    this.id = null
+    this.remaining -= Date.now() - this.startedAt
+    this.paused = true
+  }
+
+  resume() {
+    if (!this.paused) return
+    this.paused = false
+    this.run()
+  }
+
+  clear() {
+    if (this.id !== null) clearTimeout(this.id)
+    this.id = null
+    this.paused = false
+  }
+}
+
 export class AnimationScheduler {
-  private timeout: number | null = null
+  private timer: PausableTimeout | null = null
   private isPaused: boolean = false
   private animationFn: () => void
   private baseInterval: number // in seconds
@@ -22,18 +66,19 @@ export class AnimationScheduler {
   }
 
   stop() {
-    if (this.timeout) {
-      clearTimeout(this.timeout)
-      this.timeout = null
-    }
+    this.timer?.clear()
+    this.timer = null
   }
 
+  /** Freeze the countdown to the next animation (it resumes with the time it had left). */
   pause() {
     this.isPaused = true
+    this.timer?.pause()
   }
 
   resume() {
     this.isPaused = false
+    this.timer?.resume()
   }
 
   updateInterval(newInterval: number) {
@@ -49,12 +94,12 @@ export class AnimationScheduler {
     const randomVariation = (Math.random() * 10 - 5) * 1000
     const nextInterval = Math.max(1000, this.baseInterval * 1000 + randomVariation)
 
-    this.timeout = setTimeout(() => {
-      if (!this.isPaused && this.isEnabled) {
+    this.timer = new PausableTimeout(() => {
+      if (this.isEnabled) {
         this.animationFn()
       }
       this.scheduleNext()
-    }, nextInterval)
+    }, nextInterval, this.isPaused)
   }
 }
 

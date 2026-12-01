@@ -392,13 +392,11 @@ body {
   display: inline-block;
   width: 160px;
   height: 44px;
+  padding: 0;
+  border: none;
+  background: none;
+  font: inherit;
   cursor: pointer;
-}
-
-.rocker-switch input {
-  opacity: 0;
-  width: 0;
-  height: 0;
 }
 
 .rocker-slider {
@@ -425,12 +423,17 @@ body {
   top: 4px;
   background-color: #61dafb;
   border-radius: 18px;
-  transition: transform 0.3s;
+  transition: transform 0.3s, width 0.3s;
   z-index: 1;
 }
 
-.rocker-switch input:checked + .rocker-slider::before {
+.rocker-mode-names .rocker-slider::before {
   transform: translateX(78px);
+}
+
+/* Both: the oval stretches over both options */
+.rocker-mode-both .rocker-slider::before {
+  width: 152px;
 }
 
 .rocker-label {
@@ -457,12 +460,31 @@ body {
   color: #999;
 }
 
-.rocker-switch input:checked + .rocker-slider .rocker-label-left {
+.rocker-mode-names .rocker-label-left {
   color: #999;
 }
 
-.rocker-switch input:checked + .rocker-slider .rocker-label-right {
+.rocker-mode-names .rocker-label-right,
+.rocker-mode-both .rocker-label-right {
   color: #1a1a1a;
+}
+
+.rocker-divider {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  transform: translate(-50%, -50%);
+  z-index: 2;
+  color: #1a1a1a;
+  font-weight: bold;
+  opacity: 0;
+  transition: opacity 0.3s;
+  pointer-events: none;
+  user-select: none;
+}
+
+.rocker-mode-both .rocker-divider {
+  opacity: 0.6;
 }
 
 .display-area {
@@ -1418,7 +1440,7 @@ body {
   margin-top: 1.25rem;
 }
 
-/* ===== Display Matches: waiting for playoffs ===== */
+/* ===== Match Display: waiting for playoffs ===== */
 .playoffs-pending {
   flex: 1;
   display: flex;
@@ -2081,4 +2103,35 @@ body {
 
 .sidebar-reset-confirm:hover {
   background: #e04040;
+}
+
+/* Three animation sliders side by side */
+.config-row-3 {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 1.25rem;
+}
+
+.config-row-3 .config-group {
+  margin-bottom: 1rem;
+}
+
+.config-row-3 .config-group label {
+  font-size: 0.85rem;
+}
+
+.config-row-3 .slider-container {
+  min-width: 0;
+  max-width: none;
+  gap: 0.5rem;
+}
+
+.config-row-3 .config-slider {
+  min-width: 0;
+}
+
+@media (max-width: 700px) {
+  .config-row-3 {
+    grid-template-columns: 1fr;
+  }
 }

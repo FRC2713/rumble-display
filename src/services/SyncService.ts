@@ -1,5 +1,5 @@
 /**
- * Scoring Table -> Schedule Display sync over ntfy.sh (free, no account).
+ * Scoring Table -> Match Display sync over ntfy.sh (free, no account).
  *
  * - The Scoring Table POSTs one small JSON message only when its state changes.
  * - Displays hold a single SSE connection; `since=latest` replays the most recent
