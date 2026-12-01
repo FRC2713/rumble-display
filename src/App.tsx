@@ -42,6 +42,10 @@ const fromCompact = (c: CompactMatch, number: number): Match => ({
   ...(c.rk ? { r1Rank: c.rk[0], r2Rank: c.rk[1], g1Rank: c.rk[2], g2Rank: c.rk[3], b1Rank: c.rk[4], b2Rank: c.rk[5] } : {})
 })
 
+// Event-eve notice: shown for the 24 hours before setup starts (Sat Dec 5, 2026, 5:30 AM Eastern)
+const EVENT_SETUP_START = Date.parse('2026-12-05T05:30:00-05:00')
+const EVENT_NOTICE_FROM = EVENT_SETUP_START - 24 * 60 * 60 * 1000
+
 const emptyRankings = (): TeamRanking[] =>
   Array.from({ length: 30 }, (_, i) => ({ rank: i + 1, teamName: '', teamNumber: '' }))
 
@@ -744,6 +748,14 @@ function App() {
           ) : (
             <>
               {loadError && <div className="error-message">{loadError}</div>}
+
+              {now >= EVENT_NOTICE_FROM && now < EVENT_SETUP_START && (
+                <div className="event-eve-notice">
+                  <b>Heads up: the event is tomorrow.</b> The Scoring Table can only send a limited number of
+                  match updates to the Display Matches screens in a 24-hour period, and testing today may count
+                  toward tomorrow's limit. Please keep test runs short, and avoid running a Scoring Table you don't need.
+                </div>
+              )}
 
               {/* Simplified initial view */}
               <div className="data-source-options">

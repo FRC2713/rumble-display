@@ -77,6 +77,22 @@ body {
   text-align: center;
 }
 
+.event-eve-notice {
+  margin-bottom: 1.5rem;
+  padding: 0.75rem 1rem;
+  border: 1px solid #806a1a;
+  border-radius: 8px;
+  background: #2b2610;
+  color: #e8dca8;
+  font-size: 0.9rem;
+  line-height: 1.45;
+  text-align: left;
+}
+
+.event-eve-notice b {
+  color: #ffdc00;
+}
+
 .error-message {
   background-color: #ff4444;
   color: white;
