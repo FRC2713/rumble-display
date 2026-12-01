@@ -1,0 +1,25 @@
+/* Rankings Table Styles */
+.rankings-container {
+  width: 100%;
+}
+
+.rankings-table {
+  width: 100%;
+}
+
+.rankings-table .rank-cell {
+  text-align: center;
+  font-weight: bold;
+  color: #61dafb;
+  padding: 0.5rem;
+}
+
+/* Setup mode - full width layout */
+.on-deck-setup {
+  width: 100%;
+  max-width: none;
+}
+
+.on-deck-setup .on-deck-list {
+  max-height: calc(100vh - 250px);
+}

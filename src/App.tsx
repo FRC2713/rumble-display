@@ -490,33 +490,35 @@ function App() {
     : eliminationPhase === 'setup' ? 'elim-setup' : eliminationPhase === 'matches' ? 'elims' : 'finals'
   const inEvent = isEliminationMode || matches.length > 0
 
-  // Scoring Table: publish (debounced) only when something displays care about changes
+  // Scoring Table: what the displays need. Rankings aren't sent (displays show a waiting page during
+  // the rankings step), and finals team picks are only sent once a finals match is started.
+  const syncPayload: Omit<SyncState, 'v' | 'ts'> = {
+    phase: syncPhase,
+    qualIndex: isEliminationMode ? preservedIndex : currentIndex,
+    elimIndex: eliminationCurrentIndex,
+    finalsIndex: finalsCurrentIndex,
+    finalsActive: finalsInActiveMode,
+    finalsMatchNumber: finalsInActiveMode ? finalsMatchNumber : '',
+    hiddenTables: Array.from(hiddenTables).sort(),
+    elimMatches: syncPhase === 'elims' || syncPhase === 'finals' ? eliminationMatches.map(toCompact) : [],
+    finalsMatches: syncPhase === 'finals' && finalsInActiveMode ? finalsMatches.map(toCompact) : []
+  }
+  // Publish only when this changes (not on every keystroke / dropdown pick that displays don't show)
+  const syncPayloadKey = JSON.stringify(syncPayload)
+
   useEffect(() => {
     if (!isScoring || !syncTopic || !inEvent) return
     const send = () => {
-      const state: SyncState = {
-        v: 1,
-        ts: Date.now(),
-        phase: syncPhase,
-        qualIndex: isEliminationMode ? preservedIndex : currentIndex,
-        elimIndex: eliminationCurrentIndex,
-        finalsIndex: finalsCurrentIndex,
-        finalsActive: finalsInActiveMode,
-        finalsMatchNumber,
-        hiddenTables: Array.from(hiddenTables),
-        rankings: syncPhase === 'elim-setup' ? rankings.map(r => r.teamNumber || r.teamName || '') : undefined,
-        elimMatches: syncPhase === 'quals' ? [] : eliminationMatches.map(toCompact),
-        finalsMatches: syncPhase === 'finals' ? finalsMatches.map(toCompact) : []
-      }
-      publishState(syncTopic, state)
+      publishState(syncTopic, { v: 1, ts: Date.now(), ...JSON.parse(syncPayloadKey) })
         .then(() => { setPublishError(null); setLastPublishAt(Date.now()) })
         .catch((e) => setPublishError(e instanceof Error ? e.message : String(e)))
     }
     const timer = setTimeout(send, 1000)
-    // Heartbeat: re-send the current state every 8 min so displays know the Scoring Table is still active
+    // Heartbeat: re-send the current state every 8 min so displays know the Scoring Table is still active.
+    // Any real update restarts this timer, so heartbeats only go out during quiet stretches.
     const heartbeat = setInterval(send, 8 * 60 * 1000)
     return () => { clearTimeout(timer); clearInterval(heartbeat) }
-  }, [isScoring, syncTopic, inEvent, syncPhase, isEliminationMode, preservedIndex, currentIndex, eliminationCurrentIndex, finalsCurrentIndex, finalsInActiveMode, finalsMatchNumber, hiddenTables, rankings, eliminationMatches, finalsMatches])
+  }, [isScoring, syncTopic, inEvent, syncPayloadKey])
 
   const triggerPulse = useCallback(() => {
     if (!pulseEnabled) return
@@ -544,11 +546,6 @@ function App() {
       setIsEliminationMode(true)
       setMatches([])
       setEliminationPhase(s.phase === 'elim-setup' ? 'setup' : s.phase === 'elims' ? 'matches' : 'finals')
-      if (s.rankings) {
-        setRankings(s.rankings.map((team, i) => /^\d+$/.test(team)
-          ? { rank: i + 1, teamNumber: team, teamName: teamNames.get(team) || '' }
-          : { rank: i + 1, teamNumber: '', teamName: team }))
-      }
       setEliminationMatches(s.elimMatches.map((c, i) => fromCompact(c, i + 1)))
       setEliminationCurrentIndex(s.elimIndex)
       if (s.finalsMatches.length) setFinalsMatches(s.finalsMatches.map(c => fromCompact(c, 0)))
@@ -557,7 +554,7 @@ function App() {
       setFinalsMatchNumber(s.finalsMatchNumber)
     }
     setHiddenTables(new Set(s.hiddenTables))
-  }, [teamNames, triggerPulse])
+  }, [triggerPulse])
 
   // Keep the subscription stable while still calling the latest applyRemoteState
   const applyRemoteRef = useRef(applyRemoteState)
@@ -1182,7 +1179,12 @@ function App() {
       </div>
 
       <div className="display-area">
-        {isEliminationMode && eliminationPhase === 'setup' && isDisplay ? (
+        {isEliminationMode && eliminationPhase === 'finals' && isDisplay && !finalsInActiveMode ? (
+          <div className="playoffs-pending">
+            <h2>Finals</h2>
+            <p>The next finals match is being set up</p>
+          </div>
+        ) : isEliminationMode && eliminationPhase === 'setup' && isDisplay ? (
           <div className="playoffs-pending">
             <h2>Qualifying Matches have completed!</h2>
             <p>The Playoffs will begin shortly</p>

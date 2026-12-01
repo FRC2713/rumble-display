@@ -23,8 +23,6 @@ export type SyncState = {
   finalsActive: boolean
   finalsMatchNumber: string
   hiddenTables: string[]
-  /** Rankings in rank order (team number, or team name if no number). Omitted if too large. */
-  rankings?: string[]
   elimMatches: CompactMatch[]
   finalsMatches: CompactMatch[]
 }
@@ -38,9 +36,7 @@ export function topicFor(region: string, event: string): string {
 }
 
 export async function publishState(topic: string, state: SyncState): Promise<void> {
-  let body = JSON.stringify(state)
-  // ntfy turns bodies over 4096 bytes into attachments; drop the rankings list if needed
-  if (body.length > 3800) body = JSON.stringify({ ...state, rankings: undefined })
+  const body = JSON.stringify(state) // ~1 KB max; ntfy turns bodies over 4096 bytes into attachments
   const res = await fetch(`${NTFY}/${topic}`, { method: 'POST', body })
   if (!res.ok) throw new Error(`ntfy publish failed (${res.status})`)
 }
@@ -52,32 +48,60 @@ export function subscribeState(
   onState: (s: SyncState) => void,
   onConnectionChange: (connected: boolean) => void
 ): SyncSubscription {
-  const es = new EventSource(`${NTFY}/${topic}/sse?since=latest`)
   // On (re)connect ntfy may replay several cached messages at once; only apply the newest
   let newest: SyncState | null = null
   let lastAppliedTs = 0
-  let timer: ReturnType<typeof setTimeout> | undefined
-  es.onopen = () => onConnectionChange(true)
-  es.onerror = () => onConnectionChange(false) // EventSource reconnects on its own
-  es.onmessage = (ev) => {
-    try {
-      const msg = JSON.parse(ev.data)
-      if (msg.event !== 'message' || !msg.message) return
-      const state = JSON.parse(msg.message) as SyncState
-      if (state.v !== 1 || Date.now() - state.ts > MAX_AGE_MS) return
-      if (state.ts <= lastAppliedTs || (newest && state.ts < newest.ts)) return
-      newest = state
-      clearTimeout(timer)
-      timer = setTimeout(() => {
-        if (newest) {
-          lastAppliedTs = newest.ts
-          onState(newest)
-          newest = null
-        }
-      }, 250)
-    } catch {
-      // Ignore anything that isn't one of our messages
+  let applyTimer: ReturnType<typeof setTimeout> | undefined
+  let retryTimer: ReturnType<typeof setTimeout> | undefined
+  let retryDelay = 5000
+  let closed = false
+  let es: EventSource | null = null
+
+  const connect = () => {
+    es = new EventSource(`${NTFY}/${topic}/sse?since=latest`)
+    es.onopen = () => {
+      retryDelay = 5000
+      onConnectionChange(true)
+    }
+    es.onerror = () => {
+      onConnectionChange(false)
+      // Network blips: EventSource retries by itself. HTTP errors (e.g. 429 rate limit): it gives up
+      // for good, so reconnect ourselves with backoff (5s, 10s, 20s ... up to 2 min) to stay gentle on ntfy.
+      if (es && es.readyState === EventSource.CLOSED && !closed) {
+        clearTimeout(retryTimer)
+        retryTimer = setTimeout(connect, retryDelay)
+        retryDelay = Math.min(retryDelay * 2, 120000)
+      }
+    }
+    es.onmessage = (ev) => {
+      try {
+        const msg = JSON.parse(ev.data)
+        if (msg.event !== 'message' || !msg.message) return
+        const state = JSON.parse(msg.message) as SyncState
+        if (state.v !== 1 || Date.now() - state.ts > MAX_AGE_MS) return
+        if (state.ts <= lastAppliedTs || (newest && state.ts < newest.ts)) return
+        newest = state
+        clearTimeout(applyTimer)
+        applyTimer = setTimeout(() => {
+          if (newest) {
+            lastAppliedTs = newest.ts
+            onState(newest)
+            newest = null
+          }
+        }, 250)
+      } catch {
+        // Ignore anything that isn't one of our messages
+      }
     }
   }
-  return { close: () => { clearTimeout(timer); es.close() } }
+
+  connect()
+  return {
+    close: () => {
+      closed = true
+      clearTimeout(applyTimer)
+      clearTimeout(retryTimer)
+      es?.close()
+    }
+  }
 }

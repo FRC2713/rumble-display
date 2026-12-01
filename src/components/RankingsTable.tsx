@@ -1,6 +1,6 @@
 import { useCallback } from 'react'
 import type { ClipboardEvent, KeyboardEvent } from 'react'
-import './TableEditor.css'
+import './RankingsTable.css'
 
 export interface TeamRanking {
   rank: number

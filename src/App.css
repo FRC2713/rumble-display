@@ -48,13 +48,6 @@ body {
   width: 100%;
 }
 
-.upload-section:has(.table-editor-container) {
-  max-width: 95%;
-  padding: 0;
-  background-color: transparent;
-  box-shadow: none;
-}
-
 .upload-label {
   display: inline-block;
   padding: 1rem 2rem;
@@ -69,10 +62,6 @@ body {
 
 .upload-label:hover {
   background-color: #4fa8c5;
-}
-
-.file-input {
-  display: none;
 }
 
 .instructions {
@@ -261,19 +250,6 @@ body {
   flex-wrap: wrap;
   flex-shrink: 0;
   position: relative;
-}
-
-.button-group {
-  display: flex;
-  align-items: center;
-  gap: 0.75rem;
-}
-
-.button-divider {
-  width: 1px;
-  height: 2.5rem;
-  background-color: rgba(255, 255, 255, 0.3);
-  margin: 0 0.75rem;
 }
 
 .secondary-button {
@@ -647,13 +623,6 @@ body {
     drop-shadow(0 -1px 0 #0000cc);
 }
 
-.team-label {
-  font-size: clamp(0.6rem, 1vw, 1rem);
-  font-weight: bold;
-  margin-bottom: clamp(0.1rem, 0.5vh, 0.25rem);
-  opacity: 0.8;
-}
-
 .team-name {
   font-size: clamp(0.8rem, 1.5vw, 1.3rem);
   font-weight: bold;
@@ -734,13 +703,6 @@ body {
   align-items: center;
 }
 
-.match-number-small {
-  font-size: clamp(0.75rem, 1vw, 1rem);
-  color: #999;
-  min-width: clamp(60px, 10%, 100px);
-  flex-shrink: 0;
-}
-
 .team-inline {
   display: flex;
   align-items: center;
@@ -804,13 +766,6 @@ body {
   text-overflow: ellipsis;
   flex: 1;
   min-width: 0;
-}
-
-.vs-small {
-  font-weight: bold;
-  color: #ffa500;
-  font-size: clamp(0.8rem, 1.1vw, 1rem);
-  flex-shrink: 0;
 }
 
 /* Pulse Animation */
@@ -922,29 +877,6 @@ body {
 }
 
 /* Small Team Dropdown for On-Deck */
-.team-dropdown-small {
-  flex: 1;
-  padding: 0.25rem 0.4rem;
-  font-size: clamp(0.6rem, 1.1vw, 0.9rem);
-  font-weight: bold;
-  background-color: #1a1a1a;
-  color: white;
-  border: 2px solid #444;
-  border-radius: 4px;
-  cursor: pointer;
-  min-width: 0;
-}
-
-.team-dropdown-small:focus {
-  outline: none;
-  border-color: #61dafb;
-}
-
-.team-dropdown-small option {
-  background-color: #1a1a1a;
-  color: white;
-  padding: 0.3rem;
-}
 
 /* Hide Table Button */
 .hide-table-button {
@@ -1050,46 +982,8 @@ body {
 }
 
 /* Show Tip Button */
-.show-tip-button {
-  background-color: rgba(128, 128, 128, 0.3);
-  color: white;
-  border: 2px solid #888;
-  border-radius: 50%;
-  width: 40px;
-  height: 40px;
-  font-size: 1.5rem;
-  cursor: pointer;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  transition: all 0.2s;
-  padding: 0;
-  flex-shrink: 0;
-}
-
-.show-tip-button:hover {
-  background-color: rgba(128, 128, 128, 0.5);
-  transform: scale(1.1);
-}
-
-.show-tip-button:active {
-  transform: scale(0.95);
-}
 
 /* Make tip instructions relative positioned for the X button */
-.table-editor-instructions {
-  position: relative;
-  background-color: rgba(97, 218, 251, 0.1);
-  border: 1px solid rgba(97, 218, 251, 0.3);
-  border-radius: 8px;
-  padding: 0.75rem 2.5rem 0.75rem 0.75rem;
-  margin-bottom: 1rem;
-}
-
-.table-editor-instructions .hide-table-button {
-  top: 50%;
-  transform: translateY(-50%);
-}
 
 /* Confetti */
 .confetti-container {
@@ -1172,16 +1066,6 @@ body {
   .table-card {
     min-width: 150px;
     max-width: 250px;
-  }
-
-  .on-deck-card {
-    flex-direction: column;
-    align-items: flex-start;
-  }
-
-  .teams-horizontal {
-    flex-direction: column;
-    width: 100%;
   }
 
   .controls {
@@ -1787,25 +1671,6 @@ body {
   background: #222;
   border: 2px solid #444;
   border-radius: 6px;
-}
-
-.howto-mock-readout {
-  position: absolute;
-  right: 0.4rem;
-  bottom: 0.3rem;
-  font-size: 0.6rem;
-  color: #aaa;
-  text-align: right;
-  animation: howto-glow 2s ease-in-out infinite;
-}
-
-.howto-dot {
-  display: inline-block;
-  width: 0.45rem;
-  height: 0.45rem;
-  border-radius: 50%;
-  background: #3c3;
-  animation: howto-blink 1.2s ease-in-out infinite;
 }
 
 .howto-keys {
